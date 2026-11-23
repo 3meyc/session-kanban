@@ -717,12 +717,15 @@ test('command buttons run their slash command, or put their prompt in the box to
   const stored = store(on)
   const ran: string[] = []
   const filled: string[] = []
+  let draft = ''
   on('command.run', (_, e) => {
     ran.push(`${e.command}|${e.args}`)
     return {}
   })
+  on('prompt.read', () => ({ value: { text: draft, cursor: draft.length } }))
   on('prompt.fill', (_, e) => {
-    filled.push(e.text)
+    filled.push(`${e.mode}:${e.text}`)
+    draft = e.mode === 'append' ? draft + e.text : e.text
     return { isFilled: true }
   })
   const { clock, opens } = engine(on, JSON.stringify(SESSIONS))
@@ -775,7 +778,17 @@ test('command buttons run their slash command, or put their prompt in the box to
   await clock.advance(1)
   expect(ran).toContain('session:close-out|')
   // A prompt is left in the box for the person to send as their own.
-  expect(filled).toEqual(['Summarize the diff'])
+  expect(filled).toEqual(['replace:Summarize the diff'])
+  // Pressed again it is already there, so the draft is left as it is.
+  await band.press({ key: 'command-key-4' })
+  await clock.advance(1)
+  expect(filled).toHaveLength(1)
+  // A draft of the person's own keeps its text, the prompt added after it.
+  draft = 'Before that,'
+  await band.press({ key: 'command-key-4' })
+  await clock.advance(1)
+  expect(filled.at(-1)).toBe('append: Summarize the diff')
+  expect(draft).toBe('Before that, Summarize the diff')
 
   // A field stays shown while it holds a command, past the three.
   const again = await $.ui.mount({ ...SETTINGS, surface: 'desktop' })

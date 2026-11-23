@@ -690,12 +690,25 @@ async function runCommandKey($: EngineInterface, text: string) {
       await toggleBoard($)
     } else if (slash?.[1]) {
       await runSlashCommand($, text, slash[1], slash[2] ?? '')
-    } else if (!(await $.prompt.fill({ text })).isFilled) {
-      $.ui.toast('Close the open dialog first: the prompt box cannot take the text now.')
+    } else {
+      await fillPromptBox($, text)
     }
   } catch (error) {
     $.ui.toast(`Could not run ${text}: ${error instanceof Error ? error.message : String(error)}`)
   }
+}
+
+// Upserts the prompt into the box: an empty box takes it, a draft that already
+// holds it is left alone, and any other draft keeps its text with the prompt
+// added after it, so a press never throws away what the person typed.
+async function fillPromptBox($: EngineInterface, text: string) {
+  const draft = (await $.prompt.read()).text
+  if (draft.includes(text)) return
+  const isEmpty = draft.trim() === ''
+  const filled = await $.prompt.fill(
+    isEmpty ? { text } : { text: /\s$/.test(draft) ? text : ` ${text}`, mode: 'append' },
+  )
+  if (!filled.isFilled) $.ui.toast('Close the open dialog first: the prompt box cannot take the text now.')
 }
 
 // A command waits for the session to be idle and then takes a while to show
