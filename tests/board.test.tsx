@@ -679,6 +679,61 @@ test('Settings opens a pane of its own, and can go back to the board row', async
   await ui.unmount()
 })
 
+test('a command with a placeholder goes in the box to complete, and saved commands lose stray spaces', async ($, on) => {
+  const stored = store(on, {
+    isCommandBarShown: true,
+    commandKeys: ['/session:ui-fixes <scope>', '/kit:docs-review ', '/kit:audit < >', '/kit:sweep <>', '/kit:note <...>'],
+  })
+  const ran: string[] = []
+  const filled: string[] = []
+  let draft = ''
+  on('command.run', (_, e) => {
+    ran.push(`${e.command}|${e.args}`)
+    return {}
+  })
+  on('prompt.read', () => ({ value: { text: draft, cursor: draft.length } }))
+  on('prompt.fill', (_, e) => {
+    filled.push(e.text)
+    draft = e.text
+    return { isFilled: true }
+  })
+  const { clock } = engine(on, JSON.stringify(SESSIONS))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+  // Every placeholder form gets the violet frame; a plain command keeps its blue one.
+  for (const key of [1, 3, 4, 5]) expect((await band.find({ key: `command-frame-${key}` }))?.props.borderColor).toBe('#a78bfa')
+  expect((await band.find({ key: 'command-frame-2' }))?.props.borderColor).toBe('suggestion')
+  expect((await band.find({ key: 'command-key-1' }))?.text).toBe('ui-fixes')
+
+  await band.press({ key: 'command-key-1' })
+  await clock.advance(1)
+  expect(ran).toEqual([])
+  expect(filled).toEqual(['/session:ui-fixes '])
+  // Pressed again with the command already in the box, nothing changes.
+  draft = '/session:ui-fixes main'
+  await band.press({ key: 'command-key-1' })
+  await clock.advance(1)
+  expect(filled).toHaveLength(1)
+  // A draft of the person's own becomes the value, after the command.
+  draft = 'main'
+  await band.press({ key: 'command-key-1' })
+  await clock.advance(1)
+  expect(filled.at(-1)).toBe('/session:ui-fixes main')
+
+  // The trailing space saved before is gone, in the run and in Settings.
+  await band.press({ key: 'command-key-2' })
+  await clock.advance(1)
+  expect(ran).toEqual(['kit:docs-review|'])
+  expect((await shownSettings($, ['command-key-2']))[0]).toBe('/kit:docs-review')
+  const pane = await $.ui.mount({ ...SETTINGS, surface: 'desktop' })
+  await pane.input({ key: 'command-key-2', text: '  /kit:docs-review  ', kind: 'change' })
+  await pane.press({ key: 'settings-apply' })
+  await pane.unmount()
+  expect((stored.get('commandKeys') as string[])[1]).toBe('/kit:docs-review')
+  await band.unmount()
+})
+
 test('a started command shows on its button until it settles, and a second press is ignored', async ($, on) => {
   store(on, { isCommandBarShown: true, commandKeys: ['/session:close-out'] })
   const ran: string[] = []

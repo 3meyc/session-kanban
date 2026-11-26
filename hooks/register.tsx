@@ -101,7 +101,7 @@ async function restoreSettings($: EngineInterface) {
   await saved($, weekStart).then(value => update($, weekStart, current => value ?? current))
   await saved($, isCommandBarShown).then(value => update($, isCommandBarShown, current => value ?? current))
   await saved($, commandKeys).then(value =>
-    update($, commandKeys, current => (Array.isArray(value) ? value.map(text => (typeof text === 'string' ? text : '')) : current)),
+    update($, commandKeys, current => (Array.isArray(value) ? value.map(text => (typeof text === 'string' ? text.trim() : '')) : current)),
   )
 }
 
@@ -650,6 +650,15 @@ const SETTINGS_PANE = 'session-kanban-settings'
 const SETTINGS_TITLE = 'Board settings'
 const COMMAND_KEY_COUNT = 12
 const RUNNING_KEY_MAX_MS = 5 * 60_000
+// A slot in a command for the person to fill: `<scope>`, `<...>`, `<>`, `< >`.
+const PLACEHOLDER = /<[^<>]*>/
+const TEMPLATE_COLOR = '#a78bfa'
+
+// A command with a placeholder is not run on a press: it goes in the prompt
+// box, cut at its first placeholder, for the person to complete and send.
+function isTemplate(text: string) {
+  return text.startsWith('/') && PLACEHOLDER.test(text)
+}
 
 // What a command button shows of its command: a slash command's name past its
 // plugin prefix (`/session:close-out` → close-out), else the prompt's start.
@@ -688,6 +697,8 @@ async function runCommandKey($: EngineInterface, text: string) {
     // command would find no one to answer it; it is toggled here instead.
     if (slash?.[1] === 'kanban') {
       await toggleBoard($)
+    } else if (isTemplate(text)) {
+      await fillCommandTemplate($, text)
     } else if (slash?.[1]) {
       await runSlashCommand($, text, slash[1], slash[2] ?? '')
     } else {
@@ -708,6 +719,18 @@ async function fillPromptBox($: EngineInterface, text: string) {
   const filled = await $.prompt.fill(
     isEmpty ? { text } : { text: /\s$/.test(draft) ? text : ` ${text}`, mode: 'append' },
   )
+  if (!filled.isFilled) $.ui.toast('Close the open dialog first: the prompt box cannot take the text now.')
+}
+
+// Puts a placeholder command in the box up to its first placeholder, the
+// cursor then where the person types the value. A slash command only runs from
+// the start of the box, so a draft of the person's own moves after it, as the
+// value; a draft that already starts with the command is left alone.
+async function fillCommandTemplate($: EngineInterface, text: string) {
+  const command = text.slice(0, text.search(PLACEHOLDER)).trimEnd()
+  const draft = (await $.prompt.read()).text.trim()
+  if (draft.startsWith(command)) return
+  const filled = await $.prompt.fill({ text: `${command} ${draft}` })
   if (!filled.isFilled) $.ui.toast('Close the open dialog first: the prompt box cannot take the text now.')
 }
 
@@ -742,7 +765,8 @@ async function setCommandDraft($: EngineInterface, index: number, text: string) 
 async function applyCommandDraft($: EngineInterface) {
   const draft = await read($, commandDraft)
   if (draft === null) return
-  await update($, commandKeys, () => draft).then(save($, commandKeys))
+  // Stray spaces are dropped: a trailing one is invisible in the field.
+  await update($, commandKeys, () => draft.map(text => text.trim())).then(save($, commandKeys))
   await update($, commandDraft, () => null)
 }
 
@@ -1044,12 +1068,14 @@ export const register: Register = on => {
               // doubled the button's size. Hidden overflow clips the native
               // button's own backdrop, which showed as a second outline.
               // A started command turns its frame orange and its label trails "…"
-              // until the run settles.
+              // until the run settles. One with a placeholder, which only fills
+              // the prompt box, is framed violet: the desktop draws no dashed
+              // border, and it rounds every border, so colour is what tells them apart.
               <Box
                 key={`command-frame-${index + 1}`}
                 borderStyle="round"
-                borderColor={running[text.trim()] ? 'warning' : 'suggestion'}
-                backgroundColor={running[text.trim()] ? '#f59e0b33' : '#3b82f633'}
+                borderColor={running[text.trim()] ? 'warning' : isTemplate(text.trim()) ? TEMPLATE_COLOR : 'suggestion'}
+                backgroundColor={running[text.trim()] ? '#f59e0b33' : isTemplate(text.trim()) ? `${TEMPLATE_COLOR}33` : '#3b82f633'}
                 padding={0}
                 overflow="hidden"
               >
