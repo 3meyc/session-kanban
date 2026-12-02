@@ -4,5 +4,8 @@
   "description": "A Kanban pane of your Claude Code desktop sessions: in progress, today, earlier and archived columns, filtered by sidebar section, with sub-sessions nested in their parent's card",
   "author": { "name": "3meyc", "url": "https://github.com/3meyc" },
   "license": "MIT",
+  "homepage": "https://github.com/3meyc/session-kanban#readme",
+  "repository": "https://github.com/3meyc/session-kanban",
+  "keywords": ["kanban", "sessions", "desktop", "pane", "board", "mod"],
   "types": "./types/index.d.ts"
 }
