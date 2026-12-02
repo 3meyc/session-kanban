@@ -2,6 +2,8 @@
 
 A Claude Code mod that shows your desktop-app sessions as a Kanban board in a pane beside the chat, instead of the sidebar's tree.
 
+<img src="docs/board.gif" width="480" alt="The board in its pane, filtered to one section: the heatmap, sections collapsing and opening, an archived card, routines shown, and the settings pane">
+
 - **Columns by status:** In progress, Today, Earlier, Archived, each on a pale tint of its colour.
 - **Background work counts as running:** a session whose background shells or agents are still at work stays in In progress with a green dot, though the app shows it as idle once its turn ends.
 - **Collapsible sections:** every section collapses to a thin rail (or a bar in the stacked layout) with its count. In progress starts collapsed when nothing is running, Archived starts collapsed, and Today and Earlier start open.
@@ -84,3 +86,7 @@ claude plugin test .
 ```
 
 To run a working copy in a session, start it with `claude --plugin-dir <this folder>`.
+
+## License
+
+[MIT](LICENSE)

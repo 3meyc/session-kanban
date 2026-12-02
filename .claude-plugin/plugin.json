@@ -3,5 +3,6 @@
   "version": "0.18.0",
   "description": "A Kanban pane of your Claude Code desktop sessions: in progress, today, earlier and archived columns, filtered by sidebar section, with sub-sessions nested in their parent's card",
   "author": { "name": "3meyc", "url": "https://github.com/3meyc" },
+  "license": "MIT",
   "types": "./types/index.d.ts"
 }
