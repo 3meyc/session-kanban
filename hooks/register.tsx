@@ -692,6 +692,17 @@ function commandKeyName(text: string) {
   return shortened(text)
 }
 
+// A slash command's colour on the band, by its name as the slash menu gives it
+// (`session:close-out`): green for the board's own K, violet for one with a
+// placeholder, blue for the rest; undefined for a command the band lacks.
+function bandColorOf(keys: string[], name: string) {
+  if (name === 'kanban') return 'success'
+  const text = keys.map(typed => typed.trim()).find(typed => /^\/(\S+)/.exec(typed)?.[1] === name)
+  if (!text) return undefined
+
+  return isTemplate(text) ? TEMPLATE_COLOR : 'suggestion'
+}
+
 // The Terminal tool takes a tab name of letters, digits, spaces and . _ , & + : # / ' - only.
 function tabTitle(label: string) {
   return label.replace(/[^A-Za-z0-9 ._,&+:#/'-]/g, '').trim().slice(0, 40) || 'command'
@@ -1213,6 +1224,17 @@ export const register: Register = on => {
         </Box>
       </Box>
     )
+  })
+
+  // The slash menu tints the commands the band holds in their button's colour,
+  // so a command reads the same in both places; the rest stay the engine's.
+  on('ui.render', { component: 'CommandRow' }, async ($, e, next) => {
+    if (!(await read($, isCommandBarShown))) return next(e)
+    const color = bandColorOf(await read($, commandKeys), e.props.name)
+    if (!color) return next(e)
+    const { Text } = $.ui.resolve(e)
+
+    return <Text color={color}>{`/${e.props.name}`}</Text>
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

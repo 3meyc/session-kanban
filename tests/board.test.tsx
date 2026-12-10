@@ -834,6 +834,32 @@ test('a ! command opens in a terminal tab, orange, and any button can carry a ti
   await band.unmount()
 })
 
+test('the slash menu tints the band\'s commands in their button colour', async ($, on) => {
+  store(on, { isCommandBarShown: true, commandKeys: ['/session:close-out', '/session:ui-fixes <scope>', 'Summarize the diff'] })
+  engine(on, JSON.stringify(SESSIONS))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const row = async (name: string) => {
+    const mounted = await $.ui.mount({
+      plugin: 'session-kanban',
+      component: 'CommandRow',
+      props: { name, description: '', source: 'plugin' },
+      surface: 'desktop',
+    })
+    // The engine wraps the row's label in a Text of its own; the mod's tint is inside it.
+    const texts = await mounted.findAll({ type: 'Text' })
+    await mounted.unmount()
+    const tinted = texts.find(found => found.props.color !== undefined)
+
+    return { text: texts[0]?.text, color: tinted?.props.color }
+  }
+
+  expect(await row('session:close-out')).toEqual({ text: '/session:close-out', color: 'suggestion' })
+  expect(await row('session:ui-fixes')).toEqual({ text: '/session:ui-fixes', color: '#a78bfa' })
+  expect(await row('kanban')).toEqual({ text: '/kanban', color: 'success' })
+  // A command the band lacks keeps the engine's own row: the mod draws nothing for it.
+  await expect(row('session:cleanup')).rejects.toThrow('drew nothing')
+})
+
 const BAND = {
   plugin: 'session-kanban',
   component: 'AbovePrompt',
