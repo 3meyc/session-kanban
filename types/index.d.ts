@@ -42,6 +42,9 @@ export type CornerStyle = 'square' | 'rounded'
 
 // Status columns side by side, or the same sections stacked in one column.
 export type LayoutMode = 'columns' | 'stacked'
+
+// The command buttons as typed in Settings, before Apply: each command and its title by index.
+export type CommandDraft = { commands: string[]; titles: string[] }
 // The last failed load: `offline` while the app's tools are reconnecting,
 // `error` for anything else; `since` is when the run of failures began.
 export type Failure = { kind: 'offline' | 'error'; message: string; since: number; attempts: number }
@@ -67,10 +70,12 @@ declare module 'claude-code' {
       // The command buttons above the prompt, in order: what each runs as typed,
       // a slash command or a prompt; '' leaves that button out.
       commandKeys: string[]
-      // Commands typed in Settings and not yet applied; null when none are.
-      commandDraft: string[] | null
+      // Each button's own label, by its command's index; '' shows the command's name.
+      commandTitles: string[]
+      // Commands and titles typed in Settings and not yet applied; null when none are.
+      commandDraft: CommandDraft | null
       commandFieldCount: number
-      // Slash commands a button started that have not settled, by their text.
+      // Commands a button started that have not settled, by their text.
       runningKeys: Record<string, boolean>
       isCommandBarShown: boolean
       titleMode: TitleMode

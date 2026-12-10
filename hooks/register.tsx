@@ -5,6 +5,7 @@ import type {
   Activity,
   ActivityMetric,
   Card,
+  CommandDraft,
   CornerStyle,
   Detail,
   Failure,
@@ -54,9 +55,11 @@ const settingsPlace = atom({ plugin: 'session-kanban', key: 'settingsPlace' } as
 // The first day of the week, as Date.getDay(): Monday unless picked otherwise.
 const weekStart = atom({ plugin: 'session-kanban', key: 'weekStart' } as const, 1)
 const commandKeys = atom({ plugin: 'session-kanban', key: 'commandKeys' } as const, [] as string[])
+// A button's own label, by the same index as its command; '' shows the command's name.
+const commandTitles = atom({ plugin: 'session-kanban', key: 'commandTitles' } as const, [] as string[])
 const isCommandBarShown = atom({ plugin: 'session-kanban', key: 'isCommandBarShown' } as const, false)
-const commandDraft = atom({ plugin: 'session-kanban', key: 'commandDraft' } as const, null as string[] | null)
-// The slash commands a button started that have not settled yet, by their text.
+const commandDraft = atom({ plugin: 'session-kanban', key: 'commandDraft' } as const, null as CommandDraft | null)
+// The commands a button started that have not settled yet, by their text.
 const runningKeys = atom({ plugin: 'session-kanban', key: 'runningKeys' } as const, {} as Record<string, boolean>)
 // How many command fields Settings shows, at least past the last filled one.
 const commandFieldCount = atom({ plugin: 'session-kanban', key: 'commandFieldCount' } as const, 3)
@@ -102,6 +105,9 @@ async function restoreSettings($: EngineInterface) {
   await saved($, isCommandBarShown).then(value => update($, isCommandBarShown, current => value ?? current))
   await saved($, commandKeys).then(value =>
     update($, commandKeys, current => (Array.isArray(value) ? value.map(text => (typeof text === 'string' ? text.trim() : '')) : current)),
+  )
+  await saved($, commandTitles).then(value =>
+    update($, commandTitles, current => (Array.isArray(value) ? value.map(text => (typeof text === 'string' ? text.trim() : '')) : current)),
   )
 }
 
@@ -653,6 +659,11 @@ const RUNNING_KEY_MAX_MS = 5 * 60_000
 // A slot in a command for the person to fill: `<scope>`, `<...>`, `<>`, `< >`.
 const PLACEHOLDER = /<[^<>]*>/
 const TEMPLATE_COLOR = '#a78bfa'
+const TERMINAL_COLOR = '#f97316'
+// Yellow, not orange: orange is a terminal button's own colour.
+const RUNNING_COLOR = '#eab308'
+const TERMINAL_TOOL = 'mcp__terminal__run_in_terminal'
+const SHOW_PANE_TOOL = 'mcp__ccd_view__show_pane'
 
 // A command with a placeholder is not run on a press: it goes in the prompt
 // box, cut at its first placeholder, for the person to complete and send.
@@ -660,13 +671,30 @@ function isTemplate(text: string) {
   return text.startsWith('/') && PLACEHOLDER.test(text)
 }
 
-// What a command button shows of its command: a slash command's name past its
-// plugin prefix (`/session:close-out` → close-out), else the prompt's start.
+// `!` marks a shell line, as it does in the prompt box.
+function isTerminal(text: string) {
+  return text.startsWith('!')
+}
+
+function shortened(text: string) {
+  return text.length > 18 ? `${text.slice(0, 17)}…` : text
+}
+
+// What a command button shows of its command when it has no title: a slash
+// command's name past its plugin prefix (`/session:close-out` → close-out), a
+// shell line's last step (`cd app && moonx :storybook` → moonx :storybook),
+// else the prompt's start.
 function commandKeyName(text: string) {
   const slash = /^\/(?:[\w-]+:)?([\w-]+)/.exec(text)
   if (slash?.[1]) return slash[1]
+  if (isTerminal(text)) return shortened(text.slice(1).split(/&&|\|\||;/).pop()?.trim() ?? '')
 
-  return text.length > 18 ? `${text.slice(0, 17)}…` : text
+  return shortened(text)
+}
+
+// The Terminal tool takes a tab name of letters, digits, spaces and . _ , & + : # / ' - only.
+function tabTitle(label: string) {
+  return label.replace(/[^A-Za-z0-9 ._,&+:#/'-]/g, '').trim().slice(0, 40) || 'command'
 }
 
 // /kanban's toggle, since the app has no toolbar a mod can add a button to. A
@@ -687,16 +715,18 @@ async function toggleBoard($: EngineInterface) {
 }
 
 // Runs a button's command: `/name args` as that slash command, once the
-// session is idle. Anything else goes into the prompt box for the person to
-// send, since a prompt a mod submits reaches the model as the mod's, not
-// theirs, and asks for push or delete are then refused.
-async function runCommandKey($: EngineInterface, text: string) {
+// session is idle, and `!line` in a terminal tab. Anything else goes into the
+// prompt box for the person to send, since a prompt a mod submits reaches the
+// model as the mod's, not theirs, and asks for push or delete are then refused.
+async function runCommandKey($: EngineInterface, text: string, label = commandKeyName(text)) {
   const slash = /^\/(\S+)\s*([\s\S]*)$/.exec(text)
   try {
     // $.command.run skips the calling plugin's own hooks, so the board's own
     // command would find no one to answer it; it is toggled here instead.
     if (slash?.[1] === 'kanban') {
       await toggleBoard($)
+    } else if (isTerminal(text)) {
+      await runTerminalCommand($, text, label)
     } else if (isTemplate(text)) {
       await fillCommandTemplate($, text)
     } else if (slash?.[1]) {
@@ -750,13 +780,47 @@ async function runSlashCommand($: EngineInterface, text: string, command: string
   }
 }
 
+// A shell line is typed into a new tab of the app's Terminal panel, where it
+// runs in the person's own shell after the press, so a dev server outlives the
+// turn, and they watch it there and stop it with Ctrl-C. The button reads as
+// started until the line is typed, which waits on the person's approval.
+async function runTerminalCommand($: EngineInterface, text: string, label: string) {
+  if ((await read($, runningKeys))[text]) return
+  await update($, runningKeys, running => ({ ...running, [text]: true }))
+  try {
+    const ran = await $.tool.call({
+      tool: TERMINAL_TOOL,
+      command: text.slice(1).trim(),
+      cwd: await $.session.cwd(),
+      title: tabTitle(label),
+      consent: `The user pressed the "${label}" button above the prompt to run this line in a terminal tab.`,
+    })
+    if (ran.deny) $.ui.toast(`The terminal did not run ${label}: ${ran.deny}`)
+    else if (ran.isError) $.ui.toast(`The terminal did not run ${label}: ${ran.text}`)
+    else await showTerminalTab($, ran.text ?? '')
+  } finally {
+    await update($, runningKeys, running => ({ ...running, [text]: false }))
+  }
+}
+
+// The Terminal tool adds its tab without showing the panel, so the new tab is
+// brought forward here. Its reply opens with `{"tab_id":"c7",...}`; with no id
+// the panel shows as it is. A panel that cannot be shown is no failure: the
+// line already runs.
+async function showTerminalTab($: EngineInterface, reply: string) {
+  const tabId = /"tab_id"\s*:\s*"([^"]+)"/.exec(reply)?.[1]
+  await $.tool.call({ tool: SHOW_PANE_TOOL, pane: 'terminal', ...(tabId ? { tab_id: tabId } : {}) }).catch(() => undefined)
+}
+
 // Typing edits a draft, so a half-typed command never shows as a button;
 // Apply, or Enter in a field, puts the draft on the band.
-async function setCommandDraft($: EngineInterface, index: number, text: string) {
+async function setCommandDraft($: EngineInterface, index: number, field: keyof CommandDraft, text: string) {
   const keys = await read($, commandKeys)
+  const titles = await read($, commandTitles)
   await update($, commandDraft, draft => {
-    const next = Array.from({ length: COMMAND_KEY_COUNT }, (_, at) => (draft ?? keys)[at] ?? '')
-    next[index] = text
+    const filled = (from: string[]) => Array.from({ length: COMMAND_KEY_COUNT }, (_, at) => from[at] ?? '')
+    const next = { commands: filled(draft?.commands ?? keys), titles: filled(draft?.titles ?? titles) }
+    next[field][index] = text
 
     return next
   })
@@ -766,7 +830,8 @@ async function applyCommandDraft($: EngineInterface) {
   const draft = await read($, commandDraft)
   if (draft === null) return
   // Stray spaces are dropped: a trailing one is invisible in the field.
-  await update($, commandKeys, () => draft.map(text => text.trim())).then(save($, commandKeys))
+  await update($, commandKeys, () => draft.commands.map(text => text.trim())).then(save($, commandKeys))
+  await update($, commandTitles, () => draft.titles.map(text => text.trim())).then(save($, commandTitles))
   await update($, commandDraft, () => null)
 }
 
@@ -812,7 +877,9 @@ async function settingsSections($: EngineInterface, e: ResolveInput<'Pane'>): Pr
   const place = await read($, settingsPlace)
   const firstWeekday = await read($, weekStart)
   const barShown = await read($, isCommandBarShown)
-  const keys = (await read($, commandDraft)) ?? (await read($, commandKeys))
+  const draft = await read($, commandDraft)
+  const keys = draft?.commands ?? (await read($, commandKeys))
+  const titles = draft?.titles ?? (await read($, commandTitles))
   if (e.surface !== 'desktop' && e.surface !== 'vscode') {
     return [
       {
@@ -844,7 +911,7 @@ async function settingsSections($: EngineInterface, e: ResolveInput<'Pane'>): Pr
       },
     ]
   }
-  const { Select, Input, Button } = $.ui.resolve(e)
+  const { Select, Input, Button, Box } = $.ui.resolve(e)
   const lastFilled = keys.reduce((last, text, index) => (text.trim() === '' ? last : index + 1), 0)
   const fieldCount = Math.min(COMMAND_KEY_COUNT, Math.max(await read($, commandFieldCount), lastFilled))
   const addField =
@@ -856,15 +923,29 @@ async function settingsSections($: EngineInterface, e: ResolveInput<'Pane'>): Pr
         onPress={() => update($, commandFieldCount, () => fieldCount + 1)}
       />
     ) : null
+  // Each command with its optional title beside it, the title the narrower.
   const keyFields = barShown
     ? Array.from({ length: fieldCount }, (_, index) => (
-        <Input
-          key={`command-key-${index + 1}`}
-          placeholder="/plugin:command or a prompt"
-          value={keys[index] ?? ''}
-          onInput={(value: string) => void setCommandDraft($, index, value)}
-          onSubmit={(value: string) => void setCommandDraft($, index, value).then(() => applyCommandDraft($))}
-        />
+        <Box key={`command-row-${index + 1}`} flexDirection="row" gap="xs" alignItems="center" width="100%">
+          <Box key={`command-cell-${index + 1}`} flexGrow={1}>
+            <Input
+              key={`command-key-${index + 1}`}
+              placeholder="/plugin:command, !shell line or a prompt"
+              value={keys[index] ?? ''}
+              onInput={(value: string) => void setCommandDraft($, index, 'commands', value)}
+              onSubmit={(value: string) => void setCommandDraft($, index, 'commands', value).then(() => applyCommandDraft($))}
+            />
+          </Box>
+          <Box key={`title-cell-${index + 1}`} width={16}>
+            <Input
+              key={`command-title-${index + 1}`}
+              placeholder="Title (optional)"
+              value={titles[index] ?? ''}
+              onInput={(value: string) => void setCommandDraft($, index, 'titles', value)}
+              onSubmit={(value: string) => void setCommandDraft($, index, 'titles', value).then(() => applyCommandDraft($))}
+            />
+          </Box>
+        </Box>
       ))
     : []
 
@@ -1054,47 +1135,51 @@ export const register: Register = on => {
     if (e.props.hasSurvey || !(await read($, isCommandBarShown))) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
     const keys = (await read($, commandKeys)).slice(0, COMMAND_KEY_COUNT)
+    const titles = await read($, commandTitles)
     const running = await read($, runningKeys)
-    const isCommand = (text: string) => text.trim().startsWith('/')
-    const buttonsWhere = (wanted: boolean) => keys.flatMap((text, index) =>
-      text.trim() === '' || isCommand(text) !== wanted
-        ? []
-        : [
-            // The desktop draws a native Button that ignores a coloured label, so
-            // a button that runs a command sits in a blue-framed, blue-tinted Box,
-            // apart from those that only fill the prompt box.
-            wanted ? (
-              // No padding: the desktop pads a bordered Box by default, which
-              // doubled the button's size. Hidden overflow clips the native
-              // button's own backdrop, which showed as a second outline.
-              // A started command turns its frame orange and its label trails "…"
-              // until the run settles. One with a placeholder, which only fills
-              // the prompt box, is framed violet: the desktop draws no dashed
-              // border, and it rounds every border, so colour is what tells them apart.
-              <Box
-                key={`command-frame-${index + 1}`}
-                borderStyle="round"
-                borderColor={running[text.trim()] ? 'warning' : isTemplate(text.trim()) ? TEMPLATE_COLOR : 'suggestion'}
-                backgroundColor={running[text.trim()] ? '#f59e0b33' : isTemplate(text.trim()) ? `${TEMPLATE_COLOR}33` : '#3b82f633'}
-                padding={0}
-                overflow="hidden"
-              >
-                <Button
-                  key={`command-key-${index + 1}`}
-                  label={running[text.trim()] ? `${commandKeyName(text.trim())} …` : commandKeyName(text.trim())}
-                  dimColor={running[text.trim()] === true}
-                  onPress={() => later($, () => runCommandKey($, text.trim()))}
-                />
-              </Box>
-            ) : (
-              <Button
-                key={`command-key-${index + 1}`}
-                label={commandKeyName(text.trim())}
-                onPress={() => later($, () => runCommandKey($, text.trim()))}
-              />
-            ),
-          ],
-    )
+    const isCommand = (text: string) => text.startsWith('/') || isTerminal(text)
+    // A started command shows yellow; a shell line orange, a placeholder command
+    // violet and a slash command blue. The desktop draws no dashed border and
+    // rounds every border, so colour is what tells them apart.
+    const frameColor = (text: string) =>
+      running[text] ? RUNNING_COLOR : isTerminal(text) ? TERMINAL_COLOR : isTemplate(text) ? TEMPLATE_COLOR : 'suggestion'
+    const frameTint = (text: string) => (frameColor(text) === 'suggestion' ? '#3b82f633' : `${frameColor(text)}33`)
+    const buttonsWhere = (wanted: boolean) => keys.flatMap((typed, index) => {
+      const text = typed.trim()
+      if (text === '' || isCommand(text) !== wanted) return []
+      const label = titles[index]?.trim() || commandKeyName(text)
+
+      return [
+        // The desktop draws a native Button that ignores a coloured label, so
+        // a button that runs a command sits in a coloured frame, apart from
+        // those that only fill the prompt box.
+        wanted ? (
+          // No padding: the desktop pads a bordered Box by default, which
+          // doubled the button's size. Hidden overflow clips the native
+          // button's own backdrop, which showed as a second outline.
+          // A started command's label trails "…" until the run settles.
+          <Box
+            key={`command-frame-${index + 1}`}
+            borderStyle="round"
+            borderColor={frameColor(text)}
+            backgroundColor={frameTint(text)}
+            padding={0}
+            overflow="hidden"
+          >
+            <Button
+              key={`command-key-${index + 1}`}
+              label={running[text] ? `${label} …` : label}
+              dimColor={running[text] === true}
+              // A shell line runs inside the press, so the tab it opens counts
+              // as the person's own request; the rest wait their turn.
+              onPress={() => (isTerminal(text) ? runCommandKey($, text, label) : later($, () => runCommandKey($, text, label)))}
+            />
+          </Box>
+        ) : (
+          <Button key={`command-key-${index + 1}`} label={label} onPress={() => later($, () => runCommandKey($, text, label))} />
+        ),
+      ]
+    })
     const commands = buttonsWhere(true)
     const prompts = buttonsWhere(false)
     // The board's own toggle, always last, in a green frame like the commands' blue.

@@ -750,7 +750,7 @@ test('a started command shows on its button until it settles, and a second press
   await band.press({ key: 'command-key-1' })
   await clock.advance(1)
   expect((await band.find({ key: 'command-key-1' }))?.text).toBe('close-out …')
-  expect((await band.find({ key: 'command-frame-1' }))?.props.borderColor).toBe('warning')
+  expect((await band.find({ key: 'command-frame-1' }))?.props.borderColor).toBe('#eab308')
   await band.press({ key: 'command-key-1' })
   await clock.advance(1)
   expect(ran).toEqual(['session:close-out'])
@@ -759,6 +759,78 @@ test('a started command shows on its button until it settles, and a second press
   await clock.advance(1)
   expect((await band.find({ key: 'command-key-1' }))?.text).toBe('close-out')
   expect((await band.find({ key: 'command-frame-1' }))?.props.borderColor).toBe('suggestion')
+  await band.unmount()
+})
+
+test('a ! command opens in a terminal tab, orange, and any button can carry a title', async ($, on) => {
+  const stored = store(on, {
+    isCommandBarShown: true,
+    commandKeys: ['!cd ~/DEV/app && pnpm run storybook', '/session:close-out', 'Summarize the diff'],
+    commandTitles: ['', 'Close', ''],
+  })
+  const typed: Record<string, unknown>[] = []
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(String(e.text ?? e))
+    return { value: undefined }
+  })
+  on('session.cwd', () => ({ value: '/work' }))
+  let settle = () => {}
+  on('tool.call', { tool: 'mcp__terminal__run_in_terminal' }, async (_, e) => {
+    typed.push({ command: e.command, cwd: e.cwd, title: e.title })
+    await new Promise<void>(resolve => (settle = resolve))
+    return { result: {}, text: '{"tab_id":"c7","cwd":"/work"}\nStarted in new terminal tab "c7".' }
+  })
+  const shown: Record<string, unknown>[] = []
+  on('tool.call', { tool: 'mcp__ccd_view__show_pane' }, (_, e) => {
+    shown.push({ pane: e.pane, tab_id: e.tab_id })
+    return { result: {}, text: 'shown' }
+  })
+  const { clock } = engine(on, JSON.stringify(SESSIONS))
+  await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+  // A shell line runs, so it sits with the commands, orange, named by its last step.
+  expect((await band.find({ key: 'command-frame-1' }))?.props.borderColor).toBe('#f97316')
+  expect((await band.find({ key: 'command-key-1' }))?.text).toBe('pnpm run storybook')
+  expect((await band.find({ key: 'band-commands' }))?.text).toContain('pnpm run storybook')
+  // A title replaces the command's name on its button.
+  expect((await band.find({ key: 'command-key-2' }))?.text).toBe('Close')
+
+  // The press waits for the line to be typed, so the call is made inside it.
+  const pressed = band.press({ key: 'command-key-1' })
+  await clock.advance(1)
+  expect(toasts).toEqual([])
+  expect(typed).toEqual([{ command: 'cd ~/DEV/app && pnpm run storybook', cwd: '/work', title: 'pnpm run storybook' }])
+  // Until the line is typed the button reads as started, and a second press opens no second tab.
+  expect((await band.find({ key: 'command-key-1' }))?.text).toBe('pnpm run storybook …')
+  await band.press({ key: 'command-key-1' })
+  await clock.advance(1)
+  expect(typed).toHaveLength(1)
+  expect(shown).toEqual([])
+  settle()
+  await pressed
+  await clock.advance(1)
+  expect((await band.find({ key: 'command-frame-1' }))?.props.borderColor).toBe('#f97316')
+  // The tool adds its tab behind the scenes, so the board brings it forward.
+  expect(shown).toEqual([{ pane: 'terminal', tab_id: 'c7' }])
+
+  // A title typed in Settings is saved with Apply, trimmed, beside its command.
+  const pane = await $.ui.mount({ ...SETTINGS, surface: 'desktop' })
+  expect(await pane.find({ key: 'command-title-1' })).toBeDefined()
+  await pane.input({ key: 'command-title-1', text: ' Storybook ', kind: 'change' })
+  await pane.input({ key: 'command-title-3', text: 'Diff', kind: 'change' })
+  await pane.press({ key: 'settings-apply' })
+  await pane.unmount()
+  expect((stored.get('commandTitles') as string[]).slice(0, 3)).toEqual(['Storybook', 'Close', 'Diff'])
+  expect((await band.find({ key: 'command-key-1' }))?.text).toBe('Storybook')
+  expect((await band.find({ key: 'command-key-3' }))?.text).toBe('Diff')
+
+  const again = band.press({ key: 'command-key-1' })
+  await clock.advance(1)
+  expect(typed.at(-1)?.title).toBe('Storybook')
+  settle()
+  await again
   await band.unmount()
 })
 
