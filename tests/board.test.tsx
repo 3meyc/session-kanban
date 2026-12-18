@@ -57,7 +57,11 @@ const RUN_KANBAN = { command: 'kanban', args: '', origin: { kind: 'composer' }, 
 function engine(on: On, listReply: string | ((args: Record<string, unknown>) => string), current: object = CURRENT) {
   const calls: string[] = []
   const opens: string[] = []
+  // A test empties it to start the session with no surface attached.
+  const surfaces: 'desktop'[] = ['desktop']
   const clock = mock.clock(on, { now: NOW })
+  on('session.surfaces', () => ({ value: [...surfaces] }))
+  on('session.attach', (_, e) => ({ clientId: e.clientId }))
   on('command.register', () => ({ value: { command: 'kanban' } }))
   on('ui.open', (_, e) => {
     opens.push(e.id)
@@ -79,7 +83,7 @@ function engine(on: On, listReply: string | ((args: Record<string, unknown>) => 
     return { value: { content: [{ type: 'text', text }], isError: false } }
   })
 
-  return { calls, clock, opens }
+  return { calls, clock, opens, surfaces }
 }
 
 test('status columns, rails, routines and sub-sessions', async ($, on) => {
@@ -465,6 +469,20 @@ test('the board opens by itself in a root session only', async ($, on) => {
   const { clock, opens } = engine(on, JSON.stringify(SESSIONS))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await clock.advance(1)
+  expect(opens).toEqual(['session-kanban'])
+})
+
+test('with no surface attached the board waits for one instead of opening', async ($, on) => {
+  const { clock, opens, surfaces } = engine(on, JSON.stringify(SESSIONS))
+  surfaces.length = 0
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(1)
+  expect(opens).toEqual([])
+  surfaces.push('desktop')
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' })
+  expect(opens).toEqual(['session-kanban'])
+  // Only the attach that follows a skipped open opens it.
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop:second' })
   expect(opens).toEqual(['session-kanban'])
 })
 

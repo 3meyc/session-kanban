@@ -524,6 +524,7 @@ let pollTimer: ReturnType<EngineInterface['clock']['every']> | null = null
 // Whether the session is a sub-session is known only from the first list, so
 // the board opens itself then, and survives a slow or offline start.
 let isAutoOpenPending = false
+let isOpenOnAttach = false
 
 function startPolling($: EngineInterface) {
   pollTimer ??= $.clock.every(POLL_MS, () => void refresh($))
@@ -537,6 +538,12 @@ async function settleAutoOpen($: EngineInterface, list: Card[]) {
   if (list.find(card => card.isCurrent)?.parentId && !(await read($, isOpenInSubs))) {
     pollTimer?.cancel()
     pollTimer = null
+    return
+  }
+  // With no surface attached (a reload can land between two), an open only
+  // leaves a no-surface notice in the transcript; the next attach opens it.
+  if ((await $.session.surfaces()).length === 0) {
+    isOpenOnAttach = true
     return
   }
   void $.ui.open({ id: PANE, title: TITLE })
@@ -1159,6 +1166,16 @@ export const register: Register = on => {
     void refresh($)
 
     return started
+  })
+
+  on('session.attach', async ($, e, next) => {
+    const attached = await next(e)
+    if (isOpenOnAttach) {
+      isOpenOnAttach = false
+      void $.ui.open({ id: PANE, title: TITLE })
+    }
+
+    return attached
   })
 
   on('command.run', { command: 'kanban' }, async $ => ({ text: await toggleBoard($) }))
