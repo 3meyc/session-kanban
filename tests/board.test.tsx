@@ -860,6 +860,54 @@ test('the slash menu tints the band\'s commands in their button colour', async (
   await expect(row('session:cleanup')).rejects.toThrow('drew nothing')
 })
 
+test('a selection gets quick reactions that stack in the draft, by id or as a quote', async ($, on) => {
+  store(on)
+  let draft = ''
+  on('prompt.read', () => ({ value: { text: draft, cursor: draft.length } }))
+  on('prompt.fill', (_, e) => {
+    draft = e.mode === 'append' ? draft + e.text : e.text
+    return { isFilled: true }
+  })
+  engine(on, JSON.stringify(SESSIONS))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const menu = (text?: string) =>
+    $.ui.mount({
+      plugin: 'session-kanban',
+      component: 'ContextMenu',
+      props: text === undefined ? {} : { selection: { text } },
+      surface: 'desktop',
+    })
+  const react = async (text: string, key: string) => {
+    const mounted = await menu(text)
+    await mounted.press({ key: `reaction-${key}` })
+    await mounted.unmount()
+  }
+
+  const shown = await menu('C3\tTint the slash menu\tKeep')
+  const okRow = await shown.find({ key: 'reaction-ok' })
+  expect(okRow?.text).toContain('✓ Ok')
+  expect(okRow?.text).toContain('Adds "C3: ok" to your reply')
+  expect(await shown.find({ key: 'reaction-not-ok' })).toBeDefined()
+  expect(await shown.find({ key: 'reaction-discuss' })).toBeUndefined()
+  await shown.unmount()
+
+  await react('C3\tTint the slash menu\tKeep', 'ok')
+  await react('P4.1 Split the band', 'not-ok')
+  expect(draft).toBe('C3: ok\nP4.1: not ok')
+  // A change of mind replaces the earlier verdict; the same pick again adds nothing.
+  await react('C3 Tint the slash menu', 'not-ok')
+  await react('C3 Tint the slash menu', 'not-ok')
+  expect(draft).toBe('C3: not ok\nP4.1: not ok')
+  // Text with no id, or a year, is quoted, a blank line apart.
+  await react('2026 was the year\nof the band', 'ok')
+  expect(draft).toBe('C3: not ok\nP4.1: not ok\n\n> 2026 was the year\n> of the band\n\nok')
+
+  // A menu opened on nothing selected adds no rows.
+  const empty = await menu()
+  expect(await empty.find({ key: 'reaction-ok' })).toBeUndefined()
+  await empty.unmount()
+})
+
 const BAND = {
   plugin: 'session-kanban',
   component: 'AbovePrompt',

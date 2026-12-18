@@ -775,6 +775,46 @@ async function fillCommandTemplate($: EngineInterface, text: string) {
   if (!filled.isFilled) $.ui.toast('Close the open dialog first: the prompt box cannot take the text now.')
 }
 
+// The menu's rows can't be coloured or placed, so the marker is what sets them
+// apart from the app's own. No "discuss": the selection popover's Quote does that.
+const REACTIONS = [
+  { key: 'ok', label: '✓ Ok', verdict: 'ok' },
+  { key: 'not-ok', label: '✗ Not ok', verdict: 'not ok' },
+] as const
+// An item id at the start of a selection: `C3`, `P4.1`, `12`, `1.2`. Plain
+// numbers stop at three digits so a year or an amount is not taken for one.
+const REACTION_ID = /^\s*([A-Z]{1,3}\d+(?:\.\d+)*|\d{1,3}(?:\.\d+)*)(?=[\s.):|\]]|$)/
+const QUOTE_MAX = 400
+
+function reactionTo(selected: string, verdict: string): { id?: string; text: string } {
+  const id = REACTION_ID.exec(selected)?.[1]
+  if (id) return { id, text: `${id}: ${verdict}` }
+  const trimmed = selected.trim()
+  const quoted = trimmed.length > QUOTE_MAX ? `${trimmed.slice(0, QUOTE_MAX).trimEnd()}…` : trimmed
+
+  return { text: `${quoted.split('\n').map(line => `> ${line}`).join('\n')}\n\n${verdict}` }
+}
+
+// Adds a reaction to the draft without sending it, so several stack into one
+// reply. A second reaction to the same id replaces the first, a change of mind
+// rather than a contradiction; a line the person wrote on that id stays.
+async function addReaction($: EngineInterface, selected: string, verdict: string) {
+  const { id, text } = reactionTo(selected, verdict)
+  const draft = (await $.prompt.read()).text
+  const verdicts = REACTIONS.map(reaction => reaction.verdict).join('|')
+  const earlier = id ? new RegExp(`^${id.replace(/\./g, '\\.')}: (?:${verdicts})$`, 'm') : undefined
+  const found = earlier ? draft.match(earlier)?.[0] : draft.includes(text) ? text : undefined
+  if (found === text) return
+  // A quote needs a blank line before it, or it runs into the line above.
+  const gap = (/\n$/.test(draft) ? '' : '\n') + (id ? '' : '\n')
+  const filled = earlier && found
+    ? await $.prompt.fill({ text: draft.replace(earlier, text) })
+    : draft.trim() === ''
+      ? await $.prompt.fill({ text })
+      : await $.prompt.fill({ text: `${gap}${text}`, mode: 'append' })
+  if (!filled.isFilled) $.ui.toast('Close the open dialog first: the prompt box cannot take the text now.')
+}
+
 // A command waits for the session to be idle and then takes a while to show
 // in the transcript, so its button reads as started until the run settles,
 // and a second press meanwhile is ignored rather than queued again.
@@ -1235,6 +1275,30 @@ export const register: Register = on => {
     const { Text } = $.ui.resolve(e)
 
     return <Text color={color}>{`/${e.props.name}`}</Text>
+  })
+
+  // Quick reactions on text selected in the transcript; the line under each row
+  // shows what it will add, so a missed id shows before the pick.
+  on('ui.render', { component: 'ContextMenu' }, async ($, e, next) => {
+    const selected = e.props.selection?.text.trim()
+    if (!selected) return next(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
+
+    return (
+      <Box flexDirection="column">
+        {REACTIONS.map(({ key, label, verdict }) => {
+          const { id } = reactionTo(selected, verdict)
+          return (
+            // The label goes in as text, not the label prop: with the prop set,
+            // the desktop menu dropped the dim line under the row.
+            <Button key={`reaction-${key}`} onPress={() => addReaction($, selected, verdict)}>
+              <Text>{label}</Text>
+              <Text dimColor>{id ? `Adds "${id}: ${verdict}" to your reply` : `Quotes the selection, then "${verdict}"`}</Text>
+            </Button>
+          )
+        })}
+      </Box>
+    )
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
