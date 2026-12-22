@@ -81,6 +81,7 @@ declare module 'claude-code' {
       titleMode: TitleMode
       cornerStyle: CornerStyle
       isOpenInSubs: boolean
+      isTriageColored: boolean
       layoutMode: LayoutMode
       query: string
       loadCount: string

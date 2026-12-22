@@ -878,6 +878,61 @@ test('the slash menu tints the band\'s commands in their button colour', async (
   await expect(row('session:cleanup')).rejects.toThrow('drew nothing')
 })
 
+test('a triage table in a reply gets its outcome cells coloured, the text around it kept', async ($, on) => {
+  const stored = store(on)
+  engine(on, JSON.stringify(SESSIONS))
+  const beneath: string[] = []
+  on('ui.render', { component: 'AssistantMessage' }, ($, e) => {
+    beneath.push(e.props.text)
+    const { Text } = $.ui.resolve(e)
+    return <Text>{e.props.text}</Text>
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const reply = (text: string) =>
+    $.ui.mount({
+      plugin: 'session-kanban',
+      component: 'AssistantMessage',
+      props: { text, isFirstOfReply: true },
+      surface: 'desktop',
+    })
+  const table = [
+    '| # | What | Next |',
+    '|---|---|---|',
+    '| 1 | Fix the `a \\| b` parser | ☑︎ Right now |',
+    '| 2 | Pick a name | **□ Decision?** |',
+    '| 3 | Add an icon | ↓ To backlog |',
+    '| 4 | Rewrite it | ☒︎ Drop |',
+  ].join('\n')
+
+  const shown = await reply(`Before\n\n${table}\n\nAfter`)
+  const texts = await shown.findAll({ type: 'Text' })
+  const colorOf = (label: string) => texts.find(found => found.text === label)?.props.color
+  expect(colorOf('☑︎ Right now')).toBe('#22c55e')
+  expect(colorOf('□ Decision?')).toBe('#f97316')
+  expect(colorOf('↓ To backlog')).toBe('#3b82f6')
+  expect(colorOf('☒︎ Drop')).toBe('#9ca3af')
+  expect((await shown.findAll({ type: 'Markdown' })).map(found => found.props.text)).toContain('Fix the `a | b` parser')
+  expect(beneath.map(text => text.trim())).toEqual(['Before', 'After'])
+  await shown.unmount()
+
+  // A fenced table, and one with no outcome column, reach the engine untouched.
+  for (const untouched of [`\`\`\`\n${table}\n\`\`\``, '| # | State |\n|---|---|\n| 1 | ☑︎ Done |']) {
+    beneath.length = 0
+    const plain = await reply(untouched)
+    expect(beneath).toEqual([untouched])
+    await plain.unmount()
+  }
+
+  // On by default; set to Plain in Settings, a triage table stays the engine's too.
+  expect(await shownSettings($, ['triage-colors'])).toEqual(['colored'])
+  await pick($, 'triage-colors', 'plain')
+  expect(stored.get('isTriageColored')).toBe(false)
+  beneath.length = 0
+  const plain = await reply(table)
+  expect(beneath).toEqual([table])
+  await plain.unmount()
+})
+
 test('a selection gets quick reactions that stack in the draft, by id or as a quote', async ($, on) => {
   store(on)
   let draft = ''
@@ -961,8 +1016,8 @@ test('command buttons run their slash command, or put their prompt in the box to
   const pane = await $.ui.mount({ ...SETTINGS, surface: 'desktop' })
   // Sections, each titled, with a rule between them.
   expect((await pane.find({ type: 'Text', text: 'Command buttons' }))?.text).toBe('Command buttons')
-  // Three between the four sections, one over Apply.
-  expect((await pane.findAll({ type: 'Svg' })).map(svg => svg.props.alt)).toEqual(Array(4).fill('Section separator'))
+  // Four between the five sections, one over Apply.
+  expect((await pane.findAll({ type: 'Svg' })).map(svg => svg.props.alt)).toEqual(Array(5).fill('Section separator'))
   // Three fields to start with, and one more for each Add command.
   expect(await pane.find({ key: 'command-key-3' })).toBeDefined()
   expect(await pane.find({ key: 'command-key-4' })).toBeUndefined()

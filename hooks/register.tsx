@@ -1,5 +1,6 @@
 import { atom, read, update } from 'claude-code'
 import type { Atom, EngineInterface, Register, RenderElement, ResolveInput } from 'claude-code'
+import { columnShares, outcomeColor, plainCell, splitTriage, type TriageTable } from './triage'
 
 import type {
   Activity,
@@ -67,6 +68,7 @@ const loadCount = atom({ plugin: 'session-kanban', key: 'loadCount' } as const, 
 const titleMode = atom({ plugin: 'session-kanban', key: 'titleMode' } as const, 'ellipsis' as TitleMode)
 const cornerStyle = atom({ plugin: 'session-kanban', key: 'cornerStyle' } as const, 'square' as CornerStyle)
 const isOpenInSubs = atom({ plugin: 'session-kanban', key: 'isOpenInSubs' } as const, false)
+const isTriageColored = atom({ plugin: 'session-kanban', key: 'isTriageColored' } as const, true)
 const layoutMode = atom({ plugin: 'session-kanban', key: 'layoutMode' } as const, 'stacked' as LayoutMode)
 const query = atom({ plugin: 'session-kanban', key: 'query' } as const, '')
 const fetchedAt = atom({ plugin: 'session-kanban', key: 'fetchedAt' } as const, 0)
@@ -98,6 +100,7 @@ async function restoreSettings($: EngineInterface) {
   await saved($, titleMode).then(value => update($, titleMode, current => value ?? current))
   await saved($, cornerStyle).then(value => update($, cornerStyle, current => value ?? current))
   await saved($, isOpenInSubs).then(value => update($, isOpenInSubs, current => value ?? current))
+  await saved($, isTriageColored).then(value => update($, isTriageColored, current => value ?? current))
   await saved($, layoutMode).then(value => update($, layoutMode, current => value ?? current))
   await saved($, activityMetric).then(value => update($, activityMetric, current => value ?? current))
   await saved($, settingsPlace).then(value => update($, settingsPlace, current => value ?? current))
@@ -935,6 +938,7 @@ async function settingsSections($: EngineInterface, e: ResolveInput<'Pane'>): Pr
   const place = await read($, settingsPlace)
   const firstWeekday = await read($, weekStart)
   const barShown = await read($, isCommandBarShown)
+  const triageColored = await read($, isTriageColored)
   const draft = await read($, commandDraft)
   const keys = draft?.commands ?? (await read($, commandKeys))
   const titles = draft?.titles ?? (await read($, commandTitles))
@@ -959,6 +963,7 @@ async function settingsSections($: EngineInterface, e: ResolveInput<'Pane'>): Pr
         ],
       },
       { key: 'commands', title: 'Command buttons', controls: [<Text dimColor>Command buttons: {barShown ? 'shown' : 'hidden'}</Text>] },
+      { key: 'replies', title: 'Replies', controls: [<Text dimColor>Triage tables: {triageColored ? 'colored' : 'plain'}</Text>] },
       {
         key: 'place',
         title: 'Settings',
@@ -1090,6 +1095,18 @@ async function settingsSections($: EngineInterface, e: ResolveInput<'Pane'>): Pr
     ...keyFields,
     ...(addField ? [addField] : []),
   ]
+  const replyControls = [
+    <Select
+      key="triage-colors"
+      label="Triage tables"
+      options={[
+        { value: 'colored', label: 'Colored' },
+        { value: 'plain', label: 'Plain' },
+      ]}
+      value={triageColored ? 'colored' : 'plain'}
+      onSelect={value => update($, isTriageColored, () => value === 'colored').then(save($, isTriageColored))}
+    />,
+  ]
   const placeControls = [
     // The way back: settings in the board's row, as before they had a pane.
     <Select
@@ -1118,6 +1135,7 @@ async function settingsSections($: EngineInterface, e: ResolveInput<'Pane'>): Pr
     { key: 'board', title: 'Board', controls: boardControls },
     { key: 'timelines', title: 'Timelines', controls: timelineControls },
     { key: 'commands', title: 'Command buttons', controls: commandControls },
+    { key: 'replies', title: 'Replies', controls: replyControls },
     { key: 'place', title: 'Settings', controls: placeControls },
   ]
 }
@@ -1292,6 +1310,60 @@ export const register: Register = on => {
     const { Text } = $.ui.resolve(e)
 
     return <Text color={color}>{`/${e.props.name}`}</Text>
+  })
+
+  // Markdown has no colour, so a triage table is drawn here cell by cell. The
+  // text around it stays the engine's own drawing, which keeps its file links.
+  on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
+    const parts = e.surface === 'desktop' ? splitTriage(e.props.text) : undefined
+    if (!parts || !(await read($, isTriageColored))) return next(e)
+    const { Box, Text, Markdown } = $.ui.resolve(e)
+    const drawTable = (table: TriageTable) => {
+      const shares = columnShares(table)
+      const drawCell = (cell: string, column: number) => {
+        const color = column === table.outcome ? outcomeColor(cell) : undefined
+        if (color) {
+          return (
+            <Box backgroundColor={`${color}26`} paddingX={1}>
+              <Text color={color} weight="medium">{plainCell(cell)}</Text>
+            </Box>
+          )
+        }
+
+        return cell === '' ? <Text> </Text> : <Markdown text={cell} />
+      }
+
+      return (
+        <Box flexDirection="column">
+          <Box flexDirection="row" backgroundColor="#8b8b8b33">
+            {table.header.map((title, column) => (
+              <Box width={`${shares[column]}%`} paddingX={1} paddingY="xs">
+                <Text weight="semibold">{plainCell(title)}</Text>
+              </Box>
+            ))}
+          </Box>
+          {table.rows.map((row, index) => (
+            <Box flexDirection="row" backgroundColor={index % 2 === 1 ? '#8b8b8b14' : undefined}>
+              {row.map((cell, column) => (
+                <Box flexDirection="column" alignItems="flex-start" width={`${shares[column]}%`} paddingX={1} paddingY="xs">
+                  {drawCell(cell, column)}
+                </Box>
+              ))}
+            </Box>
+          ))}
+        </Box>
+      )
+    }
+    const drawn: RenderElement[] = []
+    for (const [index, part] of parts.entries()) {
+      drawn.push(
+        'table' in part
+          ? drawTable(part.table)
+          : await next({ ...e, props: { ...e.props, text: part.text, isFirstOfReply: index === 0 && e.props.isFirstOfReply } }),
+      )
+    }
+
+    return <Box flexDirection="column" gap="sm">{drawn}</Box>
   })
 
   // Quick reactions on text selected in the transcript; the line under each row

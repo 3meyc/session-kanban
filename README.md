@@ -19,6 +19,7 @@ A Claude Code mod that shows your desktop-app sessions as a Kanban board in a pa
   - **Board:** layout (stacked in one column with In progress on top, the default, or status columns side by side); titles on one line or multiline; square or rounded cards; whether the board opens by itself in sub-sessions (off by default).
   - **Timelines:** what the timelines and heatmap measure (activity, tokens, or hidden); the first day of the week.
   - **Command buttons:** Show functional buttons, and the commands, each with an optional title beside it: three fields to start with, and up to twelve with **+ Add command**.
+  - **Replies:** triage tables colored (the default) or plain.
   - **Settings:** where they show.
 
   A choice in a list takes effect at once. Typed commands wait for **Apply** (or Enter in their field), which keeps the settings open.
@@ -26,6 +27,7 @@ A Claude Code mod that shows your desktop-app sessions as a Kanban board in a pa
 - **Choices carry over:** settings, the toolbar's section filter, Load, This week and Show routines, which sections are open, and each card's `Show {n} archived` are saved, so a new session's board starts as you left the last one. The search text is not kept.
 - **Finished toasts:** when a session stops running, the board shows a toast naming it.
 - **Quick reactions:** select text in the transcript and right-click it: **✓ Ok** and **✗ Not ok** add a verdict to your reply without sending it, so you can react to several items and send once. A selection that starts with an item id (`C3`, `P4.1`, `12`) adds `C3: ok`; a second reaction to the same id replaces the first. Any other selection is quoted, with the verdict under the quote. The line under each menu row shows what it will add. Desktop app only.
+- **Colored triage tables:** in Claude's replies, a table with a Next or Verdict column gets that column's cells colored by the marker they start with: `☑︎` green, `□` orange, `↓` blue, `☒︎` grey. A table with none of these markers there is left as it is, and the saved reply never changes. Turn it off in Settings, under Replies. Desktop app only.
 
 The board refreshes every 30 seconds.
 
