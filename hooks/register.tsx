@@ -1,6 +1,6 @@
 import { atom, read, update } from 'claude-code'
 import type { Atom, EngineInterface, Register, RenderElement, ResolveInput } from 'claude-code'
-import { columnShares, outcomeColor, plainCell, splitTriage, type TriageTable } from './triage'
+import { columnSizes, outcomeColor, plainCell, splitTriage, type TriageTable } from './triage'
 
 import type {
   Activity,
@@ -1319,7 +1319,7 @@ export const register: Register = on => {
     if (!parts || !(await read($, isTriageColored))) return next(e)
     const { Box, Text, Markdown } = $.ui.resolve(e)
     const drawTable = (table: TriageTable) => {
-      const shares = columnShares(table)
+      const sizes = columnSizes(table)
       const drawCell = (cell: string, column: number) => {
         const color = column === table.outcome ? outcomeColor(cell) : undefined
         if (color) {
@@ -1337,7 +1337,7 @@ export const register: Register = on => {
         <Box flexDirection="column">
           <Box flexDirection="row" backgroundColor="#8b8b8b33">
             {table.header.map((title, column) => (
-              <Box width={`${shares[column]}%`} paddingX={1} paddingY="xs">
+              <Box {...sizes[column]} paddingX={1} paddingY="xs">
                 <Text weight="semibold">{plainCell(title)}</Text>
               </Box>
             ))}
@@ -1345,7 +1345,7 @@ export const register: Register = on => {
           {table.rows.map((row, index) => (
             <Box flexDirection="row" backgroundColor={index % 2 === 1 ? '#8b8b8b14' : undefined}>
               {row.map((cell, column) => (
-                <Box flexDirection="column" alignItems="flex-start" width={`${shares[column]}%`} paddingX={1} paddingY="xs">
+                <Box flexDirection="column" alignItems="flex-start" {...sizes[column]} paddingX={1} paddingY="xs">
                   {drawCell(cell, column)}
                 </Box>
               ))}

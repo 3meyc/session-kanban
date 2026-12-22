@@ -3,6 +3,11 @@
 
 export type TriageTable = { header: string[]; rows: string[][]; outcome: number }
 export type ReplyPart = { text: string } | { table: TriageTable }
+export type ColumnSize = { width: number; minWidth?: number; flexGrow?: number; flexShrink: number }
+
+// The longest cell, in characters, a column may hold and still keep to one line.
+const SHORT_CELL = 12
+const SHORT_OUTCOME = 24
 
 // The marker decides, not the word after it, so a reworded outcome keeps its colour.
 const MARKER_COLORS: Record<string, string> = {
@@ -73,13 +78,24 @@ export function splitTriage(text: string): ReplyPart[] | undefined {
   return parts.some(part => 'table' in part) ? parts : undefined
 }
 
-// Each column's share of the width in percent, by its longest cell; the caps
-// keep an id column readable and one long column from squeezing out the rest.
-export function columnShares({ header, rows }: TriageTable): number[] {
-  const weights = header.map((title, index) =>
-    Math.min(40, Math.max(6, ...[title, ...rows.map(row => row[index] ?? '')].map(cell => plainCell(cell).length))),
-  )
-  const total = weights.reduce((sum, weight) => sum + weight, 0)
+// The characters a cell shows: a link counts as its text, and the backticks
+// stay counted, which leaves room for the frame drawn around code.
+function shownLength(cell: string): number {
+  return cell.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*/g, '').trim().length
+}
 
-  return weights.map(weight => Math.floor((weight / total) * 100))
+// How each column is sized, in character cells. A short column gets a fixed
+// width that holds its longest cell and padding on one line; the long ones share
+// the rest by length, capped so that one of them can't squeeze out the others.
+export function columnSizes({ header, rows, outcome }: TriageTable): ColumnSize[] {
+  return header.map((title, index) => {
+    const longest = Math.max(...[title, ...rows.map(row => row[index] ?? '')].map(shownLength))
+    const isOutcome = index === outcome
+    if (longest > (isOutcome ? SHORT_OUTCOME : SHORT_CELL)) {
+      return { width: 0, minWidth: SHORT_CELL, flexGrow: Math.min(40, longest), flexShrink: 1 }
+    }
+
+    // One cell of padding on each side, and the same again inside a coloured block.
+    return { width: longest + (isOutcome ? 4 : 2), flexShrink: 0 }
+  })
 }

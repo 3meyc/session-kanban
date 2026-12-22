@@ -1,4 +1,5 @@
 import { expect, mock, test, type TestBody } from 'claude-code/testing'
+import { columnSizes } from '../hooks/triage'
 
 const NOW = Date.parse('2026-11-03T12:00:00Z')
 
@@ -931,6 +932,23 @@ test('a triage table in a reply gets its outcome cells coloured, the text around
   const plain = await reply(table)
   expect(beneath).toEqual([table])
   await plain.unmount()
+})
+
+test('short triage columns keep to one line, the long ones share the rest', async () => {
+  const sizes = columnSizes({
+    header: ['ID', 'What', 'Source', 'Next'],
+    rows: [['F18', 'Compare the two sets of rules before each release', '[D4](notes.md)', '↓ To backlog']],
+    outcome: 3,
+  })
+  // The text plus its padding: two cells, and two more inside the coloured block.
+  expect(sizes[0]).toEqual({ width: 5, flexShrink: 0 })
+  expect(sizes[2]).toEqual({ width: 8, flexShrink: 0 })
+  expect(sizes[3]).toEqual({ width: 16, flexShrink: 0 })
+  expect(sizes[1]).toEqual({ width: 0, minWidth: 12, flexGrow: 40, flexShrink: 1 })
+
+  // An outcome that carries a reason is long, so it wraps like any long column.
+  const [reasoned] = columnSizes({ header: ['Next'], rows: [['↓ To backlog, not before the next release']], outcome: 0 })
+  expect(reasoned?.flexGrow).toBe(40)
 })
 
 test('a selection gets quick reactions that stack in the draft, by id or as a quote', async ($, on) => {
