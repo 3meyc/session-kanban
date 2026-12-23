@@ -908,11 +908,15 @@ test('a triage table in a reply gets its outcome cells coloured, the text around
   const shown = await reply(`Before\n\n${table}\n\nAfter`)
   const texts = await shown.findAll({ type: 'Text' })
   const colorOf = (label: string) => texts.find(found => found.text === label)?.props.color
-  expect(colorOf('☑︎ Right now')).toBe('#22c55e')
-  expect(colorOf('□ Decision?')).toBe('#f97316')
-  expect(colorOf('↓ To backlog')).toBe('#3b82f6')
-  expect(colorOf('☒︎ Drop')).toBe('#9ca3af')
-  expect((await shown.findAll({ type: 'Markdown' })).map(found => found.props.text)).toContain('Fix the `a | b` parser')
+  expect(colorOf('☑︎')).toBe('#22c55e')
+  expect(colorOf('□')).toBe('#f97316')
+  expect(colorOf('↓')).toBe('#3b82f6')
+  expect(colorOf('☒︎')).toBe('#9ca3af')
+  // Only Markdown can be quoted from the transcript, so every word has to be in one.
+  const quotable = (await shown.findAll({ type: 'Markdown' })).map(found => found.props.text)
+  for (const words of ['**Next**', 'Fix the `a | b` parser', 'Right now', '**Decision?**', 'To backlog', 'Drop']) {
+    expect(quotable).toContain(words)
+  }
   expect(beneath.map(text => text.trim())).toEqual(['Before', 'After'])
   await shown.unmount()
 
@@ -940,10 +944,10 @@ test('short triage columns keep to one line, the long ones share the rest', asyn
     rows: [['F18', 'Compare the two sets of rules before each release', '[D4](notes.md)', '↓ To backlog']],
     outcome: 3,
   })
-  // The text plus its padding: two cells, and two more inside the coloured block.
-  expect(sizes[0]).toEqual({ width: 5, flexShrink: 0 })
-  expect(sizes[2]).toEqual({ width: 8, flexShrink: 0 })
-  expect(sizes[3]).toEqual({ width: 16, flexShrink: 0 })
+  // The text, a little spare, and its padding: two cells, two more in the coloured block.
+  expect(sizes[0]).toEqual({ width: 7, flexShrink: 0 })
+  expect(sizes[2]).toEqual({ width: 10, flexShrink: 0 })
+  expect(sizes[3]).toEqual({ width: 19, flexShrink: 0 })
   expect(sizes[1]).toEqual({ width: 0, minWidth: 12, flexGrow: 40, flexShrink: 1 })
 
   // An outcome that carries a reason is long, so it wraps like any long column.

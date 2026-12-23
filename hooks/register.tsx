@@ -1,6 +1,6 @@
 import { atom, read, update } from 'claude-code'
 import type { Atom, EngineInterface, Register, RenderElement, ResolveInput } from 'claude-code'
-import { columnSizes, outcomeColor, plainCell, splitTriage, type TriageTable } from './triage'
+import { columnSizes, outcomeColor, outcomeParts, plainCell, splitTriage, type TriageTable } from './triage'
 
 import type {
   Activity,
@@ -1314,6 +1314,8 @@ export const register: Register = on => {
 
   // Markdown has no colour, so a triage table is drawn here cell by cell. The
   // text around it stays the engine's own drawing, which keeps its file links.
+  // The desktop app can quote a selection in Markdown but not in Text, so all the
+  // words are Markdown; an outcome's colour is in its marker and background.
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
     const parts = e.surface === 'desktop' ? splitTriage(e.props.text) : undefined
     if (!parts || !(await read($, isTriageColored))) return next(e)
@@ -1323,9 +1325,16 @@ export const register: Register = on => {
       const drawCell = (cell: string, column: number) => {
         const color = column === table.outcome ? outcomeColor(cell) : undefined
         if (color) {
+          const { marker, words } = outcomeParts(cell)
+
           return (
-            <Box backgroundColor={`${color}26`} paddingX={1}>
-              <Text color={color} weight="medium">{plainCell(cell)}</Text>
+            <Box flexDirection="row" gap={1} backgroundColor={`${color}33`} paddingX={1}>
+              <Text color={color} weight="semibold">{marker}</Text>
+              {words !== '' && (
+                <Box flexShrink={1} minWidth={0}>
+                  <Markdown text={words} />
+                </Box>
+              )}
             </Box>
           )
         }
@@ -1338,7 +1347,7 @@ export const register: Register = on => {
           <Box flexDirection="row" backgroundColor="#8b8b8b33">
             {table.header.map((title, column) => (
               <Box {...sizes[column]} paddingX={1} paddingY="xs">
-                <Text weight="semibold">{plainCell(title)}</Text>
+                {plainCell(title) === '' ? <Text> </Text> : <Markdown text={`**${plainCell(title)}**`} />}
               </Box>
             ))}
           </Box>

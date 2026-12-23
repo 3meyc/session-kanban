@@ -28,6 +28,16 @@ export function outcomeColor(cell: string): string | undefined {
   return MARKER_COLORS[plainCell(cell).charAt(0)]
 }
 
+// An outcome cut into its marker and the markdown after it; bold that opened
+// before the marker opens again on the words.
+export function outcomeParts(cell: string): { marker: string; words: string } {
+  const [, bold = '', marker, rest = ''] = /^(\*\*)?\s*([☑□↓☒]\uFE0E?)\s*(.*)$/u.exec(cell) ?? []
+  if (!marker) return { marker: plainCell(cell).charAt(0), words: plainCell(cell).slice(1).trim() }
+  const isMarkerAlone = bold !== '' && rest.startsWith('**')
+
+  return { marker, words: isMarkerAlone ? rest.slice(2).trim() : bold + rest }
+}
+
 function cellsOf(line: string): string[] {
   const inner = line.trim().replace(/^\|/, '').replace(/(^|[^\\])\|$/, '$1')
 
@@ -95,7 +105,9 @@ export function columnSizes({ header, rows, outcome }: TriageTable): ColumnSize[
       return { width: 0, minWidth: SHORT_CELL, flexGrow: Math.min(40, longest), flexShrink: 1 }
     }
 
-    // One cell of padding on each side, and the same again inside a coloured block.
-    return { width: longest + (isOutcome ? 4 : 2), flexShrink: 0 }
+    // One cell of padding on each side, and the same again inside a coloured
+    // block; the spare is for letters wider than a cell, as in an id like T2.
+    const spare = 1 + Math.ceil(longest / 10)
+    return { width: longest + spare + (isOutcome ? 4 : 2), flexShrink: 0 }
   })
 }
