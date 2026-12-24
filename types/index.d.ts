@@ -43,6 +43,21 @@ export type CornerStyle = 'square' | 'rounded'
 // Status columns side by side, or the same sections stacked in one column.
 export type LayoutMode = 'columns' | 'stacked'
 
+// What the right-click menu translates a selection into.
+export type TranslateLanguage = 'uk' | 'en' | 'ru'
+
+// The translation the card shows. `run` tells the latest pick from an earlier
+// one whose reply comes late; `text` is the translation, or why there is none;
+// `isInTab` once it was moved from the card to a tab of its own.
+export type Translation = {
+  run: number
+  language: TranslateLanguage
+  status: 'running' | 'done' | 'failed'
+  text: string
+  isCut: boolean
+  isInTab: boolean
+}
+
 // The command buttons as typed in Settings, before Apply: each command and its title by index.
 export type CommandDraft = { commands: string[]; titles: string[] }
 // The last failed load: `offline` while the app's tools are reconnecting,
@@ -82,6 +97,8 @@ declare module 'claude-code' {
       cornerStyle: CornerStyle
       isOpenInSubs: boolean
       isTriageColored: boolean
+      translateLanguage: TranslateLanguage
+      translation: Shaped<Translation | null>
       layoutMode: LayoutMode
       query: string
       loadCount: string

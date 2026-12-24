@@ -1,6 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Atom, EngineInterface, Register, RenderElement, ResolveInput } from 'claude-code'
 import { columnSizes, outcomeColor, outcomeParts, plainCell, splitTriage, type TriageTable } from './triage'
+import { cleanReply, failureText, isLanguage, languageName, LANGUAGES, markdownOf, TRANSLATE_MAX, translateRequest } from './translate'
 
 import type {
   Activity,
@@ -14,6 +15,8 @@ import type {
   LayoutMode,
   SettingsPlace,
   TitleMode,
+  TranslateLanguage,
+  Translation,
   TurnStatus,
 } from '../types'
 
@@ -69,6 +72,8 @@ const titleMode = atom({ plugin: 'session-kanban', key: 'titleMode' } as const, 
 const cornerStyle = atom({ plugin: 'session-kanban', key: 'cornerStyle' } as const, 'square' as CornerStyle)
 const isOpenInSubs = atom({ plugin: 'session-kanban', key: 'isOpenInSubs' } as const, false)
 const isTriageColored = atom({ plugin: 'session-kanban', key: 'isTriageColored' } as const, true)
+const translateLanguage = atom({ plugin: 'session-kanban', key: 'translateLanguage' } as const, 'uk' as TranslateLanguage)
+const translation = atom({ plugin: 'session-kanban', key: 'translation' } as const, null as Translation | null, { shape: 'translation-2' })
 const layoutMode = atom({ plugin: 'session-kanban', key: 'layoutMode' } as const, 'stacked' as LayoutMode)
 const query = atom({ plugin: 'session-kanban', key: 'query' } as const, '')
 const fetchedAt = atom({ plugin: 'session-kanban', key: 'fetchedAt' } as const, 0)
@@ -101,6 +106,7 @@ async function restoreSettings($: EngineInterface) {
   await saved($, cornerStyle).then(value => update($, cornerStyle, current => value ?? current))
   await saved($, isOpenInSubs).then(value => update($, isOpenInSubs, current => value ?? current))
   await saved($, isTriageColored).then(value => update($, isTriageColored, current => value ?? current))
+  await saved($, translateLanguage).then(value => update($, translateLanguage, current => (isLanguage(value) ? value : current)))
   await saved($, layoutMode).then(value => update($, layoutMode, current => value ?? current))
   await saved($, activityMetric).then(value => update($, activityMetric, current => value ?? current))
   await saved($, settingsPlace).then(value => update($, settingsPlace, current => value ?? current))
@@ -609,17 +615,19 @@ async function openCard($: EngineInterface, card: Card) {
 }
 
 // The surface's clipboard first; a desktop pane may have none a mod can reach,
-// so macOS's own pbcopy takes the id then.
+// so macOS's own pbcopy takes the text then. Without a UTF-8 locale, which an
+// app opened from the Dock may lack, pbcopy garbles anything but ASCII.
+async function copyText($: EngineInterface, text: string): Promise<boolean> {
+  const copied = await $.ui.copy({ text }).catch(() => ({ isCopied: false }))
+  if (copied.isCopied) return true
+  const ran = await $.process.run(['pbcopy'], { stdin: text, env: { LC_CTYPE: 'UTF-8' } }).catch(() => null)
+
+  return ran?.exitCode === 0
+}
+
 async function copyId($: EngineInterface, card: Card) {
-  const copied = await $.ui.copy({ text: card.id }).catch(() => ({ isCopied: false }))
-  if (!copied.isCopied) {
-    const ran = await $.process.run(['pbcopy'], { stdin: card.id }).catch(() => null)
-    if (ran?.exitCode !== 0) {
-      $.ui.toast(`Could not copy the id of "${card.title}": ${card.id}`)
-      return
-    }
-  }
-  $.ui.toast(`Copied ${card.id}`)
+  const isCopied = await copyText($, card.id)
+  $.ui.toast(isCopied ? `Copied ${card.id}` : `Could not copy the id of "${card.title}": ${card.id}`)
 }
 
 // Called inside the press itself: auto mode's classifier lets an app tool call
@@ -825,6 +833,103 @@ async function addReaction($: EngineInterface, selected: string, verdict: string
   if (!filled.isFilled) $.ui.toast('Close the open dialog first: the prompt box cannot take the text now.')
 }
 
+const TRANSLATION_PANE = 'session-kanban-translation'
+const TRANSLATION_TITLE = 'Translation'
+// Cancels the translation still under way when another is picked.
+let translating: AbortController | undefined
+
+// A mod can draw nothing at the pointer, and the app has its small floating pane
+// switched off for mods, so the translation shows as a card on the band above
+// the prompt, in view wherever the chat is scrolled. The model call outlasts a
+// press, so it runs after.
+async function translateSelection($: EngineInterface, selected: string) {
+  const language = await read($, translateLanguage)
+  const run = await $.clock.now()
+  translating?.abort()
+  const stop = new AbortController()
+  translating = stop
+  await update($, translation, () => ({ run, language, status: 'running', text: '', isCut: false, isInTab: false }))
+  later($, async () => {
+    const passage = await selectedMarkdown($, selected)
+    const outcome = await askTranslation($, passage, language, stop.signal)
+    await update($, translation, current =>
+      current?.run === run ? { ...current, ...outcome, isCut: passage.length > TRANSLATE_MAX } : current,
+    )
+  })
+}
+
+// The selection with its bold, lists and code marks back, from the messages it
+// was drawn from; as it was selected when they do not hold it in one piece.
+async function selectedMarkdown($: EngineInterface, selected: string): Promise<string> {
+  const rows = await $.session.messages().catch(() => [])
+  if ('deny' in rows) return selected
+  const source = rows.map(row => row.text).filter(text => text !== '').join('\n\n')
+
+  return markdownOf(selected, source) ?? selected
+}
+
+async function askTranslation(
+  $: EngineInterface,
+  passage: string,
+  language: TranslateLanguage,
+  signal: AbortSignal,
+): Promise<Pick<Translation, 'status' | 'text'>> {
+  try {
+    const reply = await $.model.complete(translateRequest(passage, language), { signal })
+    if (!reply.isAnswered) return { status: 'failed', text: failureText(reply) }
+    const text = cleanReply(reply.text)
+
+    return text === '' ? { status: 'failed', text: 'Claude sent back no translation.' } : { status: 'done', text }
+  } catch (thrown) {
+    return { status: 'failed', text: `Could not translate: ${thrown instanceof Error ? thrown.message : String(thrown)}` }
+  }
+}
+
+async function closeTranslation($: EngineInterface) {
+  translating?.abort()
+  await update($, translation, () => null)
+}
+
+// The tab gives a long translation the pane's height; the card then goes, so
+// the same text is not on screen twice.
+async function openTranslationTab($: EngineInterface) {
+  await $.ui.open({ id: TRANSLATION_PANE, title: TRANSLATION_TITLE, closeOnEscape: true })
+  await update($, translation, current => (current ? { ...current, isInTab: true } : current))
+}
+
+// The translation as the card and the tab both draw it. The buttons come first:
+// the band scrolls past some fifteen lines and would hide them at the end.
+function translationBody($: EngineInterface, e: ResolveInput<'Pane'> | ResolveInput<'AbovePrompt'>, shown: Translation, isCard: boolean) {
+  const { Box, Text, Button, Markdown } = $.ui.resolve(e)
+  const language = languageName(shown.language)
+
+  return (
+    <Box key="translation" flexDirection="column" gap="xs" width="100%" padding={1} backgroundColor={isCard ? '#8b8b8b1f' : undefined}>
+      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+        <Text dimColor size="caption">
+          {shown.status === 'running' ? `Translating to ${language}…` : `${language}, by Claude Haiku`}
+        </Text>
+        <Box flexDirection="row" gap="xs" alignItems="center">
+          {shown.status === 'done' && (
+            <Button
+              key="translation-copy"
+              label="Copy"
+              onPress={async () => $.ui.toast((await copyText($, shown.text)) ? 'Translation copied' : 'Could not copy the translation')}
+            />
+          )}
+          {isCard && shown.status === 'done' && <Button key="translation-tab" label="Open in tab" onPress={() => openTranslationTab($)} />}
+          {isCard && <Button key="translation-close" label="✕" onPress={() => closeTranslation($)} />}
+        </Box>
+      </Box>
+      {shown.status === 'done' && <Markdown text={shown.text} />}
+      {shown.status === 'failed' && <Text color="error">{shown.text}</Text>}
+      {shown.status === 'done' && shown.isCut && (
+        <Text dimColor size="caption">{`Only the first ${TRANSLATE_MAX} characters were translated.`}</Text>
+      )}
+    </Box>
+  )
+}
+
 // A command waits for the session to be idle and then takes a while to show
 // in the transcript, so its button reads as started until the run settles,
 // and a second press meanwhile is ignored rather than queued again.
@@ -939,6 +1044,7 @@ async function settingsSections($: EngineInterface, e: ResolveInput<'Pane'>): Pr
   const firstWeekday = await read($, weekStart)
   const barShown = await read($, isCommandBarShown)
   const triageColored = await read($, isTriageColored)
+  const language = await read($, translateLanguage)
   const draft = await read($, commandDraft)
   const keys = draft?.commands ?? (await read($, commandKeys))
   const titles = draft?.titles ?? (await read($, commandTitles))
@@ -963,7 +1069,14 @@ async function settingsSections($: EngineInterface, e: ResolveInput<'Pane'>): Pr
         ],
       },
       { key: 'commands', title: 'Command buttons', controls: [<Text dimColor>Command buttons: {barShown ? 'shown' : 'hidden'}</Text>] },
-      { key: 'replies', title: 'Replies', controls: [<Text dimColor>Triage tables: {triageColored ? 'colored' : 'plain'}</Text>] },
+      {
+        key: 'replies',
+        title: 'Replies',
+        controls: [
+          <Text dimColor>Triage tables: {triageColored ? 'colored' : 'plain'}</Text>,
+          <Text dimColor>Translate to: {languageName(language)}</Text>,
+        ],
+      },
       {
         key: 'place',
         title: 'Settings',
@@ -1106,6 +1219,15 @@ async function settingsSections($: EngineInterface, e: ResolveInput<'Pane'>): Pr
       value={triageColored ? 'colored' : 'plain'}
       onSelect={value => update($, isTriageColored, () => value === 'colored').then(save($, isTriageColored))}
     />,
+    <Select
+      key="translate-language"
+      label="Translate to"
+      options={LANGUAGES}
+      value={language}
+      onSelect={value => {
+        if (isLanguage(value)) void update($, translateLanguage, () => value).then(save($, translateLanguage))
+      }}
+    />,
   ]
   const placeControls = [
     // The way back: settings in the board's row, as before they had a pane.
@@ -1180,6 +1302,8 @@ export const register: Register = on => {
     })
     isAutoOpenPending = true
     await restoreSettings($)
+    // A reload drops the call a card still waits for, so the card goes too.
+    await update($, translation, current => (current?.status === 'running' ? null : current))
     startPolling($)
     void refresh($)
 
@@ -1215,10 +1339,14 @@ export const register: Register = on => {
     )
   })
 
-  // The command buttons, in every session while Settings shows them; a survey
-  // takes the band over.
+  // The command buttons, in every session while Settings shows them, and under
+  // them the translation last picked, until it is closed; a survey takes the
+  // band over.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey || !(await read($, isCommandBarShown))) return next(e)
+    if (e.props.hasSurvey) return next(e)
+    const shown = await read($, translation)
+    const card = shown && !shown.isInTab ? translationBody($, e, shown, true) : undefined
+    if (!(await read($, isCommandBarShown))) return card ?? next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
     const keys = (await read($, commandKeys)).slice(0, COMMAND_KEY_COUNT)
     const titles = await read($, commandTitles)
@@ -1288,8 +1416,8 @@ export const register: Register = on => {
 
     // Commands at the leading edge, prompts at the trailing one, each group in
     // its own Box so the desktop keeps that order whatever the list's order.
-    return (
-      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+    const buttons = (
+      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" width="100%">
         <Box key="band-commands" flexDirection="row" gap="xs" alignItems="center">
           {leading}
         </Box>
@@ -1299,6 +1427,8 @@ export const register: Register = on => {
         </Box>
       </Box>
     )
+
+    return card ? <Box flexDirection="column" gap="sm" width="100%">{[buttons, card]}</Box> : buttons
   })
 
   // The slash menu tints the commands the band holds in their button's colour,
@@ -1375,12 +1505,20 @@ export const register: Register = on => {
     return <Box flexDirection="column" gap="sm">{drawn}</Box>
   })
 
-  // Quick reactions on text selected in the transcript; the line under each row
-  // shows what it will add, so a missed id shows before the pick.
+  on('ui.render', { component: 'Pane', requestId: TRANSLATION_PANE }, async ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    const shown = await read($, translation)
+
+    return shown ? translationBody($, e, shown, false) : <Text dimColor>Select text in the chat and right-click it to translate.</Text>
+  })
+
+  // Quick reactions on text selected in the transcript, and its translation; the
+  // line under each row shows what it will do, so a missed id shows before the pick.
   on('ui.render', { component: 'ContextMenu' }, async ($, e, next) => {
     const selected = e.props.selection?.text.trim()
     if (!selected) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
+    const language = await read($, translateLanguage)
 
     return (
       <Box flexDirection="column">
@@ -1395,6 +1533,10 @@ export const register: Register = on => {
             </Button>
           )
         })}
+        <Button key="translate" onPress={() => translateSelection($, selected)}>
+          <Text>{`Translate to ${languageName(language)}`}</Text>
+          <Text dimColor>Sends the selection to Claude Haiku</Text>
+        </Button>
       </Box>
     )
   })

@@ -1,5 +1,6 @@
 import { expect, mock, test, type TestBody } from 'claude-code/testing'
 import { columnSizes } from '../hooks/triage'
+import { markdownOf } from '../hooks/translate'
 
 const NOW = Date.parse('2026-11-03T12:00:00Z')
 
@@ -1001,6 +1002,117 @@ test('a selection gets quick reactions that stack in the draft, by id or as a qu
   const empty = await menu()
   expect(await empty.find({ key: 'reaction-ok' })).toBeUndefined()
   await empty.unmount()
+})
+
+test('a selection gets its Markdown back from the message it was drawn from', async () => {
+  const source = [
+    'An older **Copy** button.',
+    '',
+    '## What changed',
+    '1. **Menu:** pick `Translate`, under [the rows](docs/menu.md).',
+    '2. **Card:** shows the text with **Copy** at the top.',
+    '',
+    '```bash',
+    'pnpm test',
+    '```',
+  ].join('\n')
+
+  // Whole lines come with their heading and list marks; the app leaves the numbers out.
+  expect(markdownOf('What changed\nMenu: pick Translate, under the rows.\nCard: shows the text', source)).toBe(
+    '## What changed\n1. **Menu:** pick `Translate`, under [the rows](docs/menu.md).\n2. **Card:** shows the text',
+  )
+  // Part of a line keeps only the marks around it, and a cut one is closed.
+  expect(markdownOf('pick Translate', source)).toBe('pick `Translate`')
+  // The last words of a line bring what is left of it, here the full stop.
+  expect(markdownOf('Copy at the top', source)).toBe('**Copy** at the top.')
+  expect(markdownOf('utto', source)).toBe('utto')
+  expect(markdownOf('what the older bold said', 'So **what the older bold said was** this')).toBe('**what the older bold said**')
+  expect(markdownOf('older bold said', 'So **what the older bold said was** this')).toBe('**older bold said**')
+  // Not there in one piece, or no words at all.
+  expect(markdownOf('Another text', source)).toBeUndefined()
+  expect(markdownOf('…', source)).toBeUndefined()
+})
+
+const TRANSLATION = { ...PANE, requestId: 'session-kanban-translation', props: { ...PANE.props, title: 'Translation' } } as const
+
+test('a selection is translated into the language picked in Settings, on a card above the prompt', async ($, on) => {
+  const stored = store(on)
+  const asked: { model: string; system: string; prompt: string }[] = []
+  let answer: 'ok' | 'fail' = 'ok'
+  on('model.complete', (_, e) => {
+    asked.push({ model: String(e.model), system: String(e.system), prompt: String(e.prompt) })
+    const usage = { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+
+    return answer === 'ok'
+      ? { value: { isAnswered: true, text: `Переклад ${asked.length}\r\n`, usage } }
+      : { value: { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage } }
+  })
+  const copied: string[] = []
+  on('ui.copy', (_, e) => {
+    copied.push(e.text)
+    return { value: { isCopied: true } }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  on('session.messages', () => ({ value: [{ role: 'assistant', text: '- T2 **Delete** the branch', toolUses: [] }] }))
+  const { clock, opens } = engine(on, JSON.stringify(SESSIONS))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const translate = async (text: string) => {
+    const menu = await $.ui.mount({ plugin: 'session-kanban', component: 'ContextMenu', props: { selection: { text } }, surface: 'desktop' })
+    const label = (await menu.find({ key: 'translate' }))?.text
+    await menu.press({ key: 'translate' })
+    await menu.unmount()
+
+    return label
+  }
+  // The card needs no command buttons on; they are off here.
+  const card = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+  // Drawing the menu sends nothing; only the pick does.
+  expect(await translate('T2 Delete the branch')).toContain('Translate to Ukrainian')
+  expect(asked).toHaveLength(0)
+  expect(await card.find({ type: 'Text', text: 'Translating to Ukrainian…' })).toBeDefined()
+  await clock.advance(1)
+  expect(asked[0]?.model).toBe('haiku')
+  expect(asked[0]?.system).toContain('into Ukrainian')
+  expect(asked[0]?.prompt).toBe('<text>\n- T2 **Delete** the branch\n</text>')
+  expect((await card.find({ type: 'Markdown' }))?.props.text).toBe('Переклад 1')
+  await card.press({ key: 'translation-copy' })
+  expect(copied).toEqual(['Переклад 1'])
+
+  // A tab of its own takes the text over from the card, and the next pick is a card again.
+  await card.press({ key: 'translation-tab' })
+  expect(opens).toContain('session-kanban-translation')
+  expect(await card.find({ key: 'translation' })).toBeUndefined()
+  const tab = await $.ui.mount({ ...TRANSLATION, surface: 'desktop' })
+  expect((await tab.find({ type: 'Markdown' }))?.props.text).toBe('Переклад 1')
+  expect(await tab.find({ key: 'translation-tab' })).toBeUndefined()
+  await tab.unmount()
+
+  // Another language, and a selection too long to send whole.
+  expect(await shownSettings($, ['translate-language'])).toEqual(['uk'])
+  await pick($, 'translate-language', 'en')
+  expect(stored.get('translateLanguage')).toBe('en')
+  expect(await translate('я'.repeat(7000))).toContain('Translate to English')
+  await clock.advance(1)
+  expect(asked[1]?.system).toContain('into English')
+  expect(asked[1]?.prompt).toHaveLength(6000 + '<text>\n\n</text>'.length)
+  expect(await card.find({ type: 'Text', text: 'Only the first 6000 characters were translated.' })).toBeDefined()
+
+  // A failure says why, with nothing to copy.
+  answer = 'fail'
+  await translate('Again')
+  await clock.advance(1)
+  expect(await card.find({ type: 'Text', text: 'Claude did not answer (overloaded, 529).' })).toBeDefined()
+  expect(await card.find({ key: 'translation-copy' })).toBeUndefined()
+
+  // With the command buttons on, the card sits under them until it is closed.
+  await pick($, 'command-bar', 'shown')
+  expect(await card.find({ key: 'board-toggle' })).toBeDefined()
+  expect(await card.find({ key: 'translation' })).toBeDefined()
+  await card.press({ key: 'translation-close' })
+  expect(await card.find({ key: 'translation' })).toBeUndefined()
+  expect(await card.find({ key: 'board-toggle' })).toBeDefined()
+  await card.unmount()
 })
 
 const BAND = {
