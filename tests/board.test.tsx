@@ -1,6 +1,6 @@
 import { expect, mock, test, type TestBody } from 'claude-code/testing'
 import { columnSizes } from '../hooks/triage'
-import { markdownOf } from '../hooks/translate'
+import { isInLanguage, keepListNumbers, markdownOf } from '../hooks/translate'
 
 const NOW = Date.parse('2026-11-03T12:00:00Z')
 
@@ -1033,19 +1033,48 @@ test('a selection gets its Markdown back from the message it was drawn from', as
   expect(markdownOf('…', source)).toBeUndefined()
 })
 
+test('a reply in another language than the one asked for is told apart', async () => {
+  const passage = '## Next\n2. The kit repo, `tools.json`: move the pin to 1.4.0 and release.'
+  // What Haiku once sent back for Ukrainian.
+  const polish = '## Next\n2. Repozytorium kit, `tools.json`: przenieść przypięcie na 1.4.0 i wydać wersję.'
+  const ukrainian = '## Далі\n2. Репозиторій kit, `tools.json`: перейти на 1.4.0 і випустити версію.'
+  const russian = '## Дальше\n2. Репозиторий kit, `tools.json`: перенести закрепление на 1.4.0 и выпустить версию.'
+  expect(isInLanguage(ukrainian, passage, 'uk')).toBe(true)
+  expect(isInLanguage(russian, passage, 'ru')).toBe(true)
+  expect(isInLanguage('## Next\n2. Move the pin.', ukrainian, 'en')).toBe(true)
+  for (const [reply, language] of [[polish, 'uk'], [russian, 'uk'], [polish, 'ru'], [ukrainian, 'ru'], [polish, 'en'], [ukrainian, 'en']] as const) {
+    expect(isInLanguage(reply, language === 'en' ? 'Щось інше' : passage, language)).toBe(false)
+  }
+  // Names and code the passage had already say nothing about the language.
+  expect(isInLanguage('Claude Code, Vite та Playwright', 'Claude Code, Vite and Playwright', 'uk')).toBe(true)
+  expect(isInLanguage('`pnpm test`', '`pnpm test`', 'uk')).toBe(true)
+})
+
+test('a list whose numbers jump keeps them, as a new list from the jump on', async () => {
+  expect(keepListNumbers('2. two\n4. four\n5. five\n9. nine')).toBe('2. two\n\n4) four\n5) five\n\n9. nine')
+  // Nested lists keep their own count, and the outer one goes on after them.
+  expect(keepListNumbers('1. one\n   1. in\n   3. in\n2. two')).toBe('1. one\n   1. in\n\n   3) in\n2. two')
+  // Nothing to keep: counted lists, "1." for every item, a new list, code.
+  for (const text of ['1. one\n2. two\n\n3. three', '1. one\n1. two\n1. three', '1. one\n2. two\n\nText\n\n1. one', '```\n1. a\n5. b\n```']) {
+    expect(keepListNumbers(text)).toBe(text)
+  }
+})
+
 const TRANSLATION = { ...PANE, requestId: 'session-kanban-translation', props: { ...PANE.props, title: 'Translation' } } as const
 
 test('a selection is translated into the language picked in Settings, on a card above the prompt', async ($, on) => {
   const stored = store(on)
   const asked: { model: string; system: string; prompt: string }[] = []
   let answer: 'ok' | 'fail' = 'ok'
+  // Replies in Polish still to come before the asked-for language.
+  let polish = 0
   on('model.complete', (_, e) => {
     asked.push({ model: String(e.model), system: String(e.system), prompt: String(e.prompt) })
     const usage = { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+    if (answer === 'fail') return { value: { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage } }
+    const word = polish-- > 0 ? 'Tłumaczenie' : String(e.system).includes('into English') ? 'Translation' : 'Переклад'
 
-    return answer === 'ok'
-      ? { value: { isAnswered: true, text: `Переклад ${asked.length}\r\n`, usage } }
-      : { value: { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage } }
+    return { value: { isAnswered: true, text: `${word} ${asked.length}\r\n`, usage } }
   })
   const copied: string[] = []
   on('ui.copy', (_, e) => {
@@ -1074,7 +1103,7 @@ test('a selection is translated into the language picked in Settings, on a card 
   await clock.advance(1)
   expect(asked[0]?.model).toBe('haiku')
   expect(asked[0]?.system).toContain('into Ukrainian')
-  expect(asked[0]?.prompt).toBe('<text>\n- T2 **Delete** the branch\n</text>')
+  expect(asked[0]?.prompt).toContain('<text>\n- T2 **Delete** the branch\n</text>')
   expect((await card.find({ type: 'Markdown' }))?.props.text).toBe('Переклад 1')
   await card.press({ key: 'translation-copy' })
   expect(copied).toEqual(['Переклад 1'])
@@ -1088,14 +1117,27 @@ test('a selection is translated into the language picked in Settings, on a card 
   expect(await tab.find({ key: 'translation-tab' })).toBeUndefined()
   await tab.unmount()
 
+  // A reply in another language is asked for once more, and a second one is never shown.
+  polish = 1
+  await translate('T2 Delete the branch')
+  await clock.advance(1)
+  expect(asked).toHaveLength(3)
+  expect((await card.find({ type: 'Markdown' }))?.props.text).toBe('Переклад 3')
+  polish = 2
+  await translate('T2 Delete the branch')
+  await clock.advance(1)
+  expect(asked).toHaveLength(5)
+  expect(await card.find({ type: 'Markdown' })).toBeUndefined()
+  expect((await card.find({ key: 'translation' }))?.text).toContain('another language than Ukrainian')
+
   // Another language, and a selection too long to send whole.
   expect(await shownSettings($, ['translate-language'])).toEqual(['uk'])
   await pick($, 'translate-language', 'en')
   expect(stored.get('translateLanguage')).toBe('en')
   expect(await translate('я'.repeat(7000))).toContain('Translate to English')
   await clock.advance(1)
-  expect(asked[1]?.system).toContain('into English')
-  expect(asked[1]?.prompt).toHaveLength(6000 + '<text>\n\n</text>'.length)
+  expect(asked[5]?.system).toContain('into English')
+  expect(asked[5]?.prompt).toContain(`<text>\n${'я'.repeat(6000)}\n</text>`)
   expect(await card.find({ type: 'Text', text: 'Only the first 6000 characters were translated.' })).toBeDefined()
 
   // A failure says why, with nothing to copy.

@@ -1,7 +1,18 @@
 import { atom, read, update } from 'claude-code'
 import type { Atom, EngineInterface, Register, RenderElement, ResolveInput } from 'claude-code'
 import { columnSizes, outcomeColor, outcomeParts, plainCell, splitTriage, type TriageTable } from './triage'
-import { cleanReply, failureText, isLanguage, languageName, LANGUAGES, markdownOf, TRANSLATE_MAX, translateRequest } from './translate'
+import {
+  cleanReply,
+  failureText,
+  isInLanguage,
+  isLanguage,
+  keepListNumbers,
+  languageName,
+  LANGUAGES,
+  markdownOf,
+  TRANSLATE_MAX,
+  translateRequest,
+} from './translate'
 
 import type {
   Activity,
@@ -875,11 +886,17 @@ async function askTranslation(
   signal: AbortSignal,
 ): Promise<Pick<Translation, 'status' | 'text'>> {
   try {
-    const reply = await $.model.complete(translateRequest(passage, language), { signal })
-    if (!reply.isAnswered) return { status: 'failed', text: failureText(reply) }
-    const text = cleanReply(reply.text)
+    // A reply in another language is rare and by chance, so it is asked for once
+    // more before the card says so.
+    for (let tries = 1; tries <= 2; tries++) {
+      const reply = await $.model.complete(translateRequest(passage, language), { signal })
+      if (!reply.isAnswered) return { status: 'failed', text: failureText(reply) }
+      const text = cleanReply(reply.text)
+      if (text === '') return { status: 'failed', text: 'Claude sent back no translation.' }
+      if (isInLanguage(text, passage, language)) return { status: 'done', text }
+    }
 
-    return text === '' ? { status: 'failed', text: 'Claude sent back no translation.' } : { status: 'done', text }
+    return { status: 'failed', text: `Claude answered twice in another language than ${languageName(language)}. Translate it again to retry.` }
   } catch (thrown) {
     return { status: 'failed', text: `Could not translate: ${thrown instanceof Error ? thrown.message : String(thrown)}` }
   }
@@ -921,7 +938,7 @@ function translationBody($: EngineInterface, e: ResolveInput<'Pane'> | ResolveIn
           {isCard && <Button key="translation-close" label="✕" onPress={() => closeTranslation($)} />}
         </Box>
       </Box>
-      {shown.status === 'done' && <Markdown text={shown.text} />}
+      {shown.status === 'done' && <Markdown text={keepListNumbers(shown.text)} />}
       {shown.status === 'failed' && <Text color="error">{shown.text}</Text>}
       {shown.status === 'done' && shown.isCut && (
         <Text dimColor size="caption">{`Only the first ${TRANSLATE_MAX} characters were translated.`}</Text>
@@ -1222,7 +1239,7 @@ async function settingsSections($: EngineInterface, e: ResolveInput<'Pane'>): Pr
     <Select
       key="translate-language"
       label="Translate to"
-      options={LANGUAGES}
+      options={LANGUAGES.map(({ value, label }) => ({ value, label }))}
       value={language}
       onSelect={value => {
         if (isLanguage(value)) void update($, translateLanguage, () => value).then(save($, translateLanguage))
