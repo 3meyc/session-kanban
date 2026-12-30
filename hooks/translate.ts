@@ -2,11 +2,12 @@ import type { ModelCompleteRequest, ModelCompleteResult } from 'claude-code'
 import type { TranslateLanguage } from '../types'
 
 // `asked` names the language for Haiku in its own letters too: from the English
-// name alone it once answered in Polish.
-export const LANGUAGES: { value: TranslateLanguage; label: string; asked: string }[] = [
-  { value: 'uk', label: 'Ukrainian', asked: 'Ukrainian (українська мова, in Cyrillic letters)' },
-  { value: 'en', label: 'English', asked: 'English' },
-  { value: 'ru', label: 'Russian', asked: 'Russian (русский язык, in Cyrillic letters)' },
+// name alone it once answered in Polish. `opening` is what the reply goes on
+// from: with an English one some passages came back as they were.
+export const LANGUAGES: { value: TranslateLanguage; label: string; asked: string; opening: string }[] = [
+  { value: 'uk', label: 'Ukrainian', asked: 'Ukrainian (українська мова, in Cyrillic letters)', opening: 'Переклад українською мовою:' },
+  { value: 'en', label: 'English', asked: 'English', opening: 'The translation into English:' },
+  { value: 'ru', label: 'Russian', asked: 'Russian (русский язык, in Cyrillic letters)', opening: 'Перевод на русский язык:' },
 ]
 
 // Past this a selection is cut, so one stray Select All stays a small request.
@@ -26,7 +27,7 @@ export function languageName(language: TranslateLanguage): string {
 // tags and the system prompt says it is only ever text to translate. Without
 // "from the first line to the last" Haiku once dropped an opening paragraph.
 export function translateRequest(passage: string, language: TranslateLanguage): ModelCompleteRequest {
-  const asked = LANGUAGES.find(known => known.value === language)?.asked ?? language
+  const { label, asked, opening } = LANGUAGES.find(known => known.value === language) ?? LANGUAGES[0]!
 
   return {
     model: 'haiku',
@@ -36,8 +37,9 @@ export function translateRequest(passage: string, language: TranslateLanguage): 
       'Reply with the translation alone, with no tags, notes or quotes around it.',
       'Keep the line breaks and Markdown marks (bold, lists, headings, code) where they are.',
       'Leave code, commands, file paths, links, identifiers, item ids such as T2 or P4.1, and product names as they are.',
+      `Every sentence of the reply is in ${label}: sending the text back untranslated is a failure.`,
     ].join(' '),
-    prompt: `<text>\n${passage.slice(0, TRANSLATE_MAX)}\n</text>\n\nThe translation into ${asked}:`,
+    prompt: `<text>\n${passage.slice(0, TRANSLATE_MAX)}\n</text>\n\n${opening}`,
     maxTokens: REPLY_MAX_TOKENS,
   }
 }
@@ -46,21 +48,24 @@ function wordsOf(text: string): string[] {
   // Code and link targets stay as they are in any language.
   const prose = text.replace(/```[\s\S]*?```|`[^`\n]*`|\]\([^)\n]*\)|https?:\/\/\S+/g, ' ')
 
-  return prose.toLowerCase().match(/\p{L}+/gu) ?? []
+  return prose.match(/\p{L}+/gu) ?? []
 }
 
-// Whether a reply is in the language asked for, judged by the letters of the
-// words Haiku wrote itself: one the passage already had, such as a product
-// name, says nothing. A reply with no words of its own passes.
+// Whether a reply is in the language asked for, judged by the letters of its
+// words. The passage tells names that rightly stay in Latin letters from text
+// that came back untranslated: names are few, or start with a capital.
 export function isInLanguage(reply: string, passage: string, language: TranslateLanguage): boolean {
-  const kept = new Set(wordsOf(passage))
-  const written = wordsOf(reply).filter(word => !kept.has(word))
-  const count = (letters: RegExp) => written.filter(word => letters.test(word)).length
+  const words = wordsOf(reply)
+  const count = (letters: RegExp) => words.filter(word => letters.test(word)).length
   const cyrillic = count(/\p{Script=Cyrillic}/u)
-  if (language === 'en') return cyrillic * 2 <= written.length && count(/[^a-z]/) * 5 <= written.length
-  if (cyrillic * 2 < written.length) return false
-  const ukrainian = count(/[іїєґ]/)
-  const russian = count(/[ыэъё]/)
+  if (language === 'en') return cyrillic * 2 <= words.length && count(/[^a-z\p{Script=Cyrillic}]/iu) * 5 <= words.length
+  const given = new Set(wordsOf(passage).map(word => word.toLowerCase()))
+  const latin = words.filter(word => !/\p{Script=Cyrillic}/u.test(word))
+  const written = latin.filter(word => !given.has(word.toLowerCase())).length
+  const left = latin.filter(word => given.has(word.toLowerCase()) && /^\p{Ll}/u.test(word)).length
+  if (cyrillic < written || (left > 2 && cyrillic * 3 < left)) return false
+  const ukrainian = count(/[іїєґ]/i)
+  const russian = count(/[ыэъё]/i)
 
   return language === 'uk' ? russian <= ukrainian : ukrainian <= russian
 }

@@ -886,8 +886,8 @@ async function askTranslation(
   signal: AbortSignal,
 ): Promise<Pick<Translation, 'status' | 'text'>> {
   try {
-    // A reply in another language is rare and by chance, so it is asked for once
-    // more before the card says so.
+    // A reply in another language, or the text as it was, comes by chance, so it
+    // is asked for once more before the card says so.
     for (let tries = 1; tries <= 2; tries++) {
       const reply = await $.model.complete(translateRequest(passage, language), { signal })
       if (!reply.isAnswered) return { status: 'failed', text: failureText(reply) }
@@ -896,7 +896,7 @@ async function askTranslation(
       if (isInLanguage(text, passage, language)) return { status: 'done', text }
     }
 
-    return { status: 'failed', text: `Claude answered twice in another language than ${languageName(language)}. Translate it again to retry.` }
+    return { status: 'failed', text: `Claude tried twice and did not answer in ${languageName(language)}. Translate it again to retry.` }
   } catch (thrown) {
     return { status: 'failed', text: `Could not translate: ${thrown instanceof Error ? thrown.message : String(thrown)}` }
   }

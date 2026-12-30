@@ -1048,6 +1048,14 @@ test('a reply in another language than the one asked for is told apart', async (
   // Names and code the passage had already say nothing about the language.
   expect(isInLanguage('Claude Code, Vite та Playwright', 'Claude Code, Vite and Playwright', 'uk')).toBe(true)
   expect(isInLanguage('`pnpm test`', '`pnpm test`', 'uk')).toBe(true)
+  expect(isInLanguage('Claude Code', 'Claude Code', 'uk')).toBe(true)
+  // The passage sent back as it was, unless it was in that language already.
+  for (const [text, language] of [[passage, 'uk'], [passage, 'ru'], [russian, 'uk'], [ukrainian, 'ru'], [ukrainian, 'en'], [russian, 'en']] as const) {
+    expect(isInLanguage(text, text, language)).toBe(false)
+  }
+  for (const [text, language] of [[ukrainian, 'uk'], [russian, 'ru'], [passage, 'en']] as const) {
+    expect(isInLanguage(text, text, language)).toBe(true)
+  }
 })
 
 test('a list whose numbers jump keeps them, as a new list from the jump on', async () => {
@@ -1128,7 +1136,7 @@ test('a selection is translated into the language picked in Settings, on a card 
   await clock.advance(1)
   expect(asked).toHaveLength(5)
   expect(await card.find({ type: 'Markdown' })).toBeUndefined()
-  expect((await card.find({ key: 'translation' }))?.text).toContain('another language than Ukrainian')
+  expect((await card.find({ key: 'translation' }))?.text).toContain('did not answer in Ukrainian')
 
   // Another language, and a selection too long to send whole.
   expect(await shownSettings($, ['translate-language'])).toEqual(['uk'])
